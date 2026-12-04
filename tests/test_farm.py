@@ -256,21 +256,23 @@ class StubFlow:
         return self.confirm_result
 
 
-def test_activate_records_a_blocked_signup(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "case",
+    [
+        ({"ok": False, "reason": "throwaway"}, None, False, "throwaway"),
+        ({"ok": True}, None, True, "no-confirmation-mail"),
+    ],
+)
+def test_activate_stops_where_the_flow_breaks(
+    case: tuple[dict, str | None, bool, str], tmp_path: Path
+) -> None:
+    signup, link, presses, reason = case
     runner = _farm(tmp_path)
-    runner.client = StubFlow({"ok": False, "reason": "throwaway"})
+    runner.client = StubFlow(signup)
     rec: dict = {"email": "lab@mail.test", "password": "x"}
-    asyncio.run(runner._activate(None, rec, StubBox(None)))
-    assert rec["reason"] == "throwaway"
-    assert "verify_presses" not in rec
-
-
-def test_activate_records_a_missing_confirmation_mail(tmp_path: Path) -> None:
-    runner = _farm(tmp_path)
-    runner.client = StubFlow({"ok": True})
-    rec: dict = {"email": "lab@mail.test", "password": "x"}
-    asyncio.run(runner._activate(None, rec, StubBox(None)))
-    assert rec["reason"] == "no-confirmation-mail"
+    asyncio.run(runner._activate(None, rec, StubBox(link)))
+    assert rec["reason"] == reason
+    assert ("verify_presses" in rec) is presses
 
 
 def test_activate_records_a_refused_confirmation(tmp_path: Path) -> None:
