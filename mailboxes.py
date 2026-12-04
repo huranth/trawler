@@ -26,6 +26,18 @@ LINK_TAIL = ".,;:)\"'"
 POLL_ERRORS = (httpx.HTTPError, OSError, ValueError)
 
 
+def hopeless(exc: BaseException) -> bool:
+    """True for a mail API answer that will not change inside the window.
+
+    A refused epin or a moved path stays refused; a rate limit, a server
+    error or a dropped connection may not.
+    """
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return False
+    code = exc.response.status_code
+    return 400 <= code < 500 and code != 429
+
+
 def poll_reason(exc: BaseException) -> str:
     """Error name and HTTP status only: the URL carries the address and epin."""
     if isinstance(exc, httpx.HTTPStatusError):
@@ -65,19 +77,25 @@ class Inbox:
         """Refresh until ``match`` finds something or the window closes."""
         deadline = time.time() + timeout
         while time.time() < deadline:
-            try:
-                await self._refresh()
-            except POLL_ERRORS as exc:
-                LOG.warning("inbox poll failed: %s", poll_reason(exc))
-            else:
-                found = match()
-                if found is not None:
-                    return found
+            found = await self._attempt(match)
+            if found is not None:
+                return found
             remaining = deadline - time.time()
             if remaining <= 0:
                 break
             await asyncio.sleep(min(poll, remaining))
         return None
+
+    async def _attempt(self, match: Callable[[], str | None]) -> str | None:
+        """One refresh and match; a hopeless answer is raised, not retried."""
+        try:
+            await self._refresh()
+        except POLL_ERRORS as exc:
+            if hopeless(exc):
+                raise
+            LOG.warning("inbox poll failed: %s", poll_reason(exc))
+            return None
+        return match()
 
     async def wait_for_link(
         self, needle: str, timeout: float, poll: float
@@ -134,7 +152,11 @@ class TempMail(Inbox):
         return [row for row in rows if isinstance(row, dict)]
 
     def _read(self, mail_id: str) -> str:
-        """Body and HTML of one mail, fetched once and kept."""
+        """Body and HTML of one mail, fetched once and kept once non-empty.
+
+        The list can show a mail a moment before its body exists; caching that
+        empty answer would keep it empty for every later poll.
+        """
         if mail_id in self._bodies:
             return self._bodies[mail_id]
         data = self._json(
@@ -142,7 +164,8 @@ class TempMail(Inbox):
             {"email": self.address, "epin": self.epin},
         )
         body = f"{data.get('body') or ''} {data.get('html') or ''}"
-        self._bodies[mail_id] = body
+        if body.strip():
+            self._bodies[mail_id] = body
         return body
 
     async def messages(self) -> list[dict[str, str]]:

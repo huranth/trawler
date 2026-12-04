@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +62,7 @@ DEFAULTS: dict[str, Any] = {
         "poll": 0.5,
         "retry_backoff": 3.0,
     },
-    "rounds": {"signup": 60, "verify": 3, "consent": 3, "unreadable": 3},
+    "rounds": {"verify": 3, "consent": 3, "unreadable": 3},
     "warp": {
         "cli": "warp-cli",
         "proxy": "socks5://127.0.0.1:40000",
@@ -105,8 +105,12 @@ RAW_CHARS = 200
 BODY_CHARS = 400
 REASON_CHARS = 120
 
+# The tool's own folder. Config and the account folder resolve against it, so a
+# run started from another shell still reads and writes the same files.
+BASE = Path(__file__).resolve().parent
+
 # Name of the override file an operator edits; the only path the tool assumes.
-CONFIG_FILE = "config.json"
+CONFIG_FILE = BASE / "config.json"
 
 
 def merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -147,15 +151,13 @@ def positive(value: Any, name: str) -> int:
     return value
 
 
-def numbers(
-    cfg: dict[str, Any], prefix: str = ""
-) -> Iterator[tuple[str, int | float]]:
-    """Every numeric leaf under its dotted name, so one walk checks them all."""
-    for key, value in cfg.items():
+def leaves(node: dict[str, Any], prefix: str = "") -> Iterator[tuple[str, Any]]:
+    """Every non-dict leaf under its dotted name; one walk checks them all."""
+    for key, value in node.items():
         name = f"{prefix}{key}"
         if isinstance(value, dict):
-            yield from numbers(value, f"{name}.")
-        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            yield from leaves(value, f"{name}.")
+        else:
             yield name, value
 
 
@@ -169,25 +171,61 @@ def pick(cfg: dict[str, Any], name: str) -> Any:
     return node
 
 
-def validate(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Refuse a config whose numbers cannot drive a run.
+def require(name: str, ok: bool, wanted: str, value: Any) -> None:
+    """Fail with one wording for every kind of mismatch."""
+    if not ok:
+        raise ConfigError(f"{name} must be {wanted}, got {value!r}")
 
-    The walk follows ``DEFAULTS``: an int default has to arrive as a positive
-    int, a float default as a positive number. A new default is checked
-    without a second list to keep in step.
+
+def ok_number(value: Any) -> bool:
+    """A positive number that can drive a timeout."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value > 0
+    )
+
+
+def ok_text(value: Any) -> bool:
+    """A setting that has to be a real string, not a blank one."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+# Default type -> (test, what the operator is told). An int default is handled
+# by ``positive`` instead, because a count has to be one or more.
+KINDS: dict[type, tuple[Callable[[Any], bool], str]] = {
+    bool: (lambda v: isinstance(v, bool), "true or false"),
+    float: (ok_number, "a positive number"),
+    str: (ok_text, "a non-empty string"),
+    list: (lambda v: isinstance(v, list), "a list"),
+}
+
+
+def check(name: str, want: Any, value: Any) -> None:
+    """Refuse ``value`` when it is not the same kind of thing as ``want``."""
+    if isinstance(want, int) and not isinstance(want, bool):
+        positive(value, name)
+        return
+    for kind, (ok, wanted) in KINDS.items():
+        if isinstance(want, kind):
+            require(name, ok(value), wanted, value)
+            return
+
+
+def validate(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Refuse a config that cannot drive a run, then resolve its paths.
+
+    The walk follows ``DEFAULTS``: every leaf is checked against the kind of
+    value the default is, so a new default is covered without a second list to
+    keep in step. A string where a bool belongs would otherwise flip a setting
+    with no message at all.
     """
-    for name, want in numbers(DEFAULTS):
-        value = pick(cfg, name)
-        if isinstance(want, int):
-            positive(value, name)
-        elif (
-            not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or value <= 0
-        ):
-            raise ConfigError(
-                f"{name} must be a positive number, got {value!r}"
-            )
+    for name, want in leaves(DEFAULTS):
+        check(name, want, pick(cfg, name))
+    out_dir = pick(cfg, "out_dir")
+    if not Path(out_dir).is_absolute():
+        # Relative paths belong to the tool, not to whatever shell ran it.
+        cfg["out_dir"] = str(BASE / out_dir)
     return cfg
 
 

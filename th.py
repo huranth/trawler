@@ -18,6 +18,7 @@ import json
 import logging
 import secrets
 import string
+import time
 from typing import Any
 
 from playwright.async_api import Browser, BrowserContext, Page
@@ -55,25 +56,19 @@ BLOCK_MARKERS = (
 
 CONFIRM_MARKERS = ("expired", "invalid", "already used")
 
-VERIFY_BUTTON_JS = """
-() => {
+CLICK_BUTTON_JS = """
+(pattern) => {
   const b = Array.from(document.querySelectorAll('button'))
-    .find(e => /verify email|resend/i.test(e.innerText.trim()));
+    .find(e => new RegExp(pattern, 'i').test(e.innerText.trim()));
   if (!b) return false;
   b.click();
   return true;
 }
 """
 
-FREE_BUTTON_JS = """
-() => {
-  const b = Array.from(document.querySelectorAll('button'))
-    .find(e => /enable free models|turn on free/i.test(e.innerText.trim()));
-  if (!b) return false;
-  b.click();
-  return true;
-}
-"""
+# Button text the site renders; the regex runs in the page, not here.
+VERIFY_TEXT = "verify email|resend"
+FREE_TEXT = "enable free models|turn on free"
 
 PRIVACY_GET_JS = """
 async (path) => await (await fetch(path, {credentials: 'include'})).text()
@@ -276,9 +271,15 @@ class TokenHarbor:
         return "needs-code" if "confirm your email" in text.lower() else None
 
     async def _signup_outcome(self, page: Page) -> dict[str, Any]:
-        """Read the form result: dashboard, a refusal, or a dead end."""
+        """Read the form result: dashboard, a refusal, or a dead end.
+
+        The window comes from the page timeout, not from a round count: a slow
+        signup that finishes late is worth waiting for, and calling it
+        ``no-progress`` early spends a second account on the same address.
+        """
         blanks = 0
-        for _ in range(int(self.rounds["signup"])):
+        deadline = time.monotonic() + float(self.timeouts["page"])
+        while time.monotonic() < deadline:
             await page.wait_for_timeout(self._ms("poll"))
             if self.dashboard_path in page.url:
                 return {"ok": True, "url": page.url}
@@ -300,7 +301,7 @@ class TokenHarbor:
         presses: list[bool] = []
         await self._goto_settled(page, self.dashboard_url)
         for _ in range(int(self.rounds["verify"])):
-            pressed = bool(await page.evaluate(VERIFY_BUTTON_JS))
+            pressed = bool(await page.evaluate(CLICK_BUTTON_JS, VERIFY_TEXT))
             presses.append(pressed)
             if not pressed:
                 break
@@ -359,7 +360,7 @@ class TokenHarbor:
     async def _free_models_round(self, page: Page) -> dict[str, Any]:
         """One consent attempt: click the button, else post the notice."""
         await self._goto_settled(page, self.dashboard_url)
-        pressed = await page.evaluate(FREE_BUTTON_JS)
+        pressed = await page.evaluate(CLICK_BUTTON_JS, FREE_TEXT)
         await page.wait_for_timeout(self._ms("click_wait"))
         state = await self.privacy(page)
         if state.get("free_models_enabled"):

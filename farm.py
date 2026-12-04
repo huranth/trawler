@@ -121,6 +121,7 @@ class Farm:
         self.rotate_each = bool(cfg["warp"]["rotate_each"])
         self.keys = 0
         self.misses = 0
+        self._held: tuple[Any, Any, dict[str, Any]] | None = None
 
     async def validate(self, key: str) -> dict[str, Any]:
         """A key only counts if the API answers with it.
@@ -197,8 +198,31 @@ class Farm:
             )
         finally:
             if ctx is not None:
-                await self._save_state(ctx, rec, box)
-                await self._close(ctx)
+                await self._park(ctx, rec, box)
+
+    async def _park(self, ctx: Any, rec: dict[str, Any], box: Any) -> None:
+        """Keep a keyed context until its ledger row lands, else close it."""
+        if rec.get("key"):
+            self._held = (ctx, box, rec)
+        else:
+            await self._close(ctx)
+
+    async def _flush_state(self) -> None:
+        """Save the held session and close it; called after the ledger row."""
+        held, self._held = self._held, None
+        if held is None:
+            return
+        ctx, box, rec = held
+        try:
+            await self._save_state(ctx, rec, box)
+        finally:
+            await self._close(ctx)
+
+    async def _drop_held(self) -> None:
+        """Close a context the run never got far enough to record."""
+        held, self._held = self._held, None
+        if held is not None:
+            await self._close(held[0])
 
     async def _close(self, ctx: Any) -> None:
         """Close the context without a close error replacing the real reason."""
@@ -238,11 +262,15 @@ class Farm:
             rec["reason"] = "no-verify-button"
             return
 
-        link = await box.wait_for_link(
-            self.cfg["site"],
-            self.cfg["timeouts"]["mail_wait"],
-            self.cfg["timeouts"]["mail_poll"],
-        )
+        try:
+            link = await box.wait_for_link(
+                self.cfg["site"],
+                self.cfg["timeouts"]["mail_wait"],
+                self.cfg["timeouts"]["mail_poll"],
+            )
+        except mailboxes.POLL_ERRORS as exc:
+            rec["reason"] = f"mail:{mailboxes.poll_reason(exc)}"
+            return
         if not link:
             rec["reason"] = "no-confirmation-mail"
             return
@@ -319,8 +347,11 @@ class Farm:
             )
             try:
                 for idx in range(count):
-                    self.record(await self._with_retries(browser, idx, retries))
+                    rec = await self._with_retries(browser, idx, retries)
+                    self.record(rec)
+                    await self._flush_state()
             finally:
+                await self._drop_held()
                 await browser.close()
         self._summary(started, count)
         return self.exit_code()
@@ -393,7 +424,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = app_config.load(args.config)
         cfg["count"] = requested_count(shorthand, args.count, cfg["count"])
-        cfg["retries"] = app_config.positive(cfg["retries"], "retries")
     except app_config.ConfigError as exc:
         print(f"config: {exc}", file=sys.stderr)
         return 2

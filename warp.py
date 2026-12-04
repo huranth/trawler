@@ -25,9 +25,6 @@ LOG_PREFIX = "    warp:"
 
 STATUS_RE = re.compile(r"Status update:\s*(\w+)")
 
-# CLI output quoted into an error; the front of a warp-cli complaint is the
-# useful part, the rest is repeated OS noise.
-
 
 class WarpError(RuntimeError):
     """WARP itself is unhealthy or refused to change identity."""
@@ -176,10 +173,11 @@ class Warp:
         attempts = int(self.warp["attempts"])
         for attempt in range(1, attempts + 1):
             try:
-                if not self.needs_captcha():
-                    return self.exit_ip()
+                if self.needs_captcha():
+                    raise WarpError("precheck wants a captcha")
+                return self.exit_ip()
             except WarpError as exc:
-                print(f"{LOG_PREFIX} precheck {attempt}: {exc}", flush=True)
+                print(f"{LOG_PREFIX} {attempt}/{attempts}: {exc}", flush=True)
             if attempt == attempts:
                 break
             latest = self.rotate()
