@@ -73,7 +73,7 @@ class Farm:
 
     async def validate(self, key: str) -> dict[str, Any]:
         """A key only counts if the API answers with it."""
-        url = f"{self.cfg['site'].rstrip('/')}{self.cfg['api']['models_path']}"
+        url = app_config.url(self.cfg, "models_path")
         timeout = self.cfg["timeouts"]["page"]
         try:
             async with httpx.AsyncClient(

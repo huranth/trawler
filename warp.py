@@ -19,6 +19,8 @@ from typing import Any
 
 import httpx
 
+import config as app_config
+
 STATUS_RE = re.compile(r"Status update:\s*(\w+)")
 
 
@@ -50,7 +52,6 @@ class Warp:
         self.cfg = cfg
         self.warp = cfg["warp"]
         self.timeouts = cfg["timeouts"]
-        self.site = cfg["site"].rstrip("/")
         self.proxy = self.warp["proxy"]
         self.headers = {"User-Agent": cfg["user_agent"]}
 
@@ -74,10 +75,11 @@ class Warp:
     def disconnect(self) -> None:
         self.cli("disconnect")
 
-    def _client(self) -> httpx.Client:
+    def _client(self, timeout: float | None = None) -> httpx.Client:
+        """Client that always exits through WARP and ignores shell proxies."""
         return httpx.Client(
             proxy=self.proxy,
-            timeout=self.timeouts["warp_ip"],
+            timeout=timeout or self.timeouts["warp_ip"],
             trust_env=False,
             headers=self.headers,
         )
@@ -85,12 +87,7 @@ class Warp:
     def exit_ip(self, timeout: float | None = None) -> str:
         """The public address this machine presents through WARP."""
         try:
-            with httpx.Client(
-                proxy=self.proxy,
-                timeout=timeout or self.timeouts["warp_ip"],
-                trust_env=False,
-                headers=self.headers,
-            ) as client:
+            with self._client(timeout) as client:
                 body = client.get(self.warp["ip_service"]).json()
         except (httpx.HTTPError, ValueError) as exc:
             raise WarpError(f"proxy unreachable: {type(exc).__name__}") from exc
@@ -134,10 +131,9 @@ class Warp:
 
     def needs_captcha(self) -> bool:
         """Ask the site's precheck about this exit."""
-        url = f"{self.site}{self.cfg['precheck_path']}"
         try:
-            with self._client() as client:
-                reply = client.get(url)
+            with self._client(timeout=self.timeouts["precheck"]) as client:
+                reply = client.get(app_config.url(self.cfg, "precheck_path"))
         except httpx.HTTPError as exc:
             raise WarpError(f"precheck failed: {type(exc).__name__}") from exc
         return parse_precheck(reply.text)

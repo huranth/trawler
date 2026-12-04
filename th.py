@@ -15,7 +15,7 @@ Flow the site enforces, in order:
 from __future__ import annotations
 
 import json
-import random
+import secrets
 import string
 from typing import Any
 
@@ -41,6 +41,8 @@ BLOCK_MARKERS = (
     "signed up recently",
     "unavailable in your",
 )
+
+CONFIRM_MARKERS = ("expired", "invalid", "already used")
 
 FREE_BUTTON_JS = """
 () => {
@@ -77,57 +79,66 @@ async (notice) => await fetch('/api/me/privacy', {
 """
 
 
+def random_string(alphabet: str, size: int) -> str:
+    """Random string from ``alphabet``, for inbox locals and passwords."""
+    return "".join(secrets.choice(alphabet) for _ in range(size))
+
+
 def password(policy: dict[str, Any]) -> str:
     """Random password long enough for their check, with a fixed tail."""
     suffix = str(policy["suffix"])
-    alphabet = string.ascii_letters + string.digits
-    body = "".join(
-        random.SystemRandom().choice(alphabet)
-        for _ in range(int(policy["length"]) - len(suffix))
+    body = random_string(
+        string.ascii_letters + string.digits,
+        int(policy["length"]) - len(suffix),
     )
     return body + suffix
 
 
 def label(prefix: str) -> str:
     """Key label; the site only stores it, so shape is ours."""
-    tail = "".join(
-        random.SystemRandom().choice("0123456789abcdef") for _ in range(6)
-    )
-    return f"{prefix}-{tail}"
+    return f"{prefix}-{secrets.token_hex(3)}"
 
 
-def blocked_reason(text: str) -> str | None:
-    """First block marker the page text carries, lowercased."""
+def first_marker(text: str, markers: tuple[str, ...]) -> str | None:
+    """First marker the lowercased page text carries."""
     lowered = text.lower()
-    for marker in BLOCK_MARKERS:
+    for marker in markers:
         if marker in lowered:
             return marker
     return None
 
 
+def blocked_reason(text: str) -> str | None:
+    """Signup refusal in the page text, quoted their way."""
+    return first_marker(text, BLOCK_MARKERS)
+
+
 def confirm_failed(text: str) -> bool:
     """The confirm page says the token is no good."""
-    lowered = text.lower()
-    return any(
-        word in lowered for word in ("expired", "invalid", "already used")
-    )
+    return first_marker(text, CONFIRM_MARKERS) is not None
+
+
+def json_object(payload: str, default: dict[str, Any]) -> dict[str, Any]:
+    """Parse a body that should be a JSON object, else ``default``."""
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        return default
+    return data if isinstance(data, dict) else default
 
 
 def parse_privacy(payload: str) -> dict[str, Any]:
     """Privacy state from the API body; unreadable answers as not enabled."""
-    try:
-        data = json.loads(payload)
-    except json.JSONDecodeError:
-        return {"free_models_enabled": False, "raw": payload[:200]}
-    return data if isinstance(data, dict) else {"free_models_enabled": False}
+    fallback = {"free_models_enabled": False}
+    state = json_object(payload, fallback)
+    if state is fallback:
+        return {**fallback, "raw": payload[:200]}
+    return state
 
 
 def parse_key_result(result: dict[str, Any]) -> dict[str, Any]:
     """Mint response mapped onto the fields the farm stores."""
-    try:
-        data = json.loads(result.get("body") or "")
-    except json.JSONDecodeError:
-        data = {}
+    data = json_object(result.get("body") or "", {})
     plain = data.get("plaintext")
     key = data.get("key") or {}
     return {
@@ -145,7 +156,6 @@ class TokenHarbor:
 
     def __init__(self, cfg: dict[str, Any]) -> None:
         self.cfg = cfg
-        self.site = cfg["site"].rstrip("/")
         self.selectors = cfg["selectors"]
         self.timeouts = cfg["timeouts"]
         self.signup_url = app_config.url(cfg, "signup_path")
@@ -165,12 +175,25 @@ class TokenHarbor:
         await ctx.add_init_script(STEALTH)
         return ctx
 
+    def _ms(self, key: str) -> float:
+        """Configured seconds as the milliseconds Playwright wants."""
+        return float(self.timeouts[key]) * 1000
+
     async def _goto(self, page: Page, url: str) -> None:
         await page.goto(
-            url,
-            wait_until="domcontentloaded",
-            timeout=self.timeouts["page"] * 1000,
+            url, wait_until="domcontentloaded", timeout=self._ms("page")
         )
+
+    async def _goto_settled(self, page: Page, url: str) -> None:
+        """Load a page and give the client-side render time to land."""
+        await self._goto(page, url)
+        await page.wait_for_timeout(self._ms("settle"))
+
+    async def _body_text(self, page: Page) -> str:
+        try:
+            return await page.inner_text("body")
+        except PlaywrightError:
+            return ""
 
     async def signup(
         self, page: Page, address: str, secret: str
@@ -178,9 +201,7 @@ class TokenHarbor:
         """Create the account. Returns ``{ok, reason?, url}``."""
         sel = self.selectors
         await self._goto(page, self.signup_url)
-        await page.wait_for_selector(
-            sel["email"], timeout=self.timeouts["element"] * 1000
-        )
+        await page.wait_for_selector(sel["email"], timeout=self._ms("element"))
         await page.fill(sel["email"], address)
         await page.fill(sel["password"], secret)
         if sel.get("age_checkbox"):
@@ -196,6 +217,7 @@ class TokenHarbor:
             return
 
     async def _signup_outcome(self, page: Page) -> dict[str, Any]:
+        """Read the form result: dashboard, a refusal, or a dead end."""
         rounds = int(self.timeouts["signup_rounds"])
         for _ in range(rounds):
             await page.wait_for_timeout(500)
@@ -209,34 +231,27 @@ class TokenHarbor:
                 return {"ok": False, "reason": "needs-code", "url": page.url}
         return {"ok": False, "reason": "no-progress", "url": page.url}
 
-    async def _body_text(self, page: Page) -> str:
-        try:
-            return await page.inner_text("body")
-        except PlaywrightError:
-            return ""
-
     async def request_verification_mail(
         self, page: Page, rounds: int = 3
     ) -> list[str]:
         """Press Verify email, reload, press again; log each round."""
         log: list[str] = []
-        await self._goto(page, self.dashboard_url)
-        await page.wait_for_timeout(self.timeouts["settle"] * 1000)
+        await self._goto_settled(page, self.dashboard_url)
         for rnd in range(1, rounds + 1):
             pressed = await page.evaluate(VERIFY_BUTTON_JS)
             log.append(f"r{rnd}:{pressed}")
             if not pressed:
                 break
-            await page.wait_for_timeout(self.timeouts["verify_round"] * 1000)
+            await page.wait_for_timeout(self._ms("verify_round"))
             await page.reload(wait_until="domcontentloaded")
-            await page.wait_for_timeout(self.timeouts["settle"] * 1000)
+            await page.wait_for_timeout(self._ms("settle"))
         return log
 
     async def confirm_email(self, page: Page, link: str) -> dict[str, Any]:
         """Open the mailed link inside the logged-in context."""
         try:
             await self._goto(page, link)
-            await page.wait_for_timeout(self.timeouts["verify_round"] * 1000)
+            await page.wait_for_timeout(self._ms("verify_round"))
             text = await self._body_text(page)
         except PlaywrightError as exc:
             return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
@@ -275,10 +290,10 @@ class TokenHarbor:
         return result
 
     async def _free_models_round(self, page: Page) -> dict[str, Any]:
-        await self._goto(page, self.dashboard_url)
-        await page.wait_for_timeout(self.timeouts["settle"] * 1000)
+        """One consent attempt: click the button, else post the notice."""
+        await self._goto_settled(page, self.dashboard_url)
         pressed = await page.evaluate(FREE_BUTTON_JS)
-        await page.wait_for_timeout(self.timeouts["click_wait"] * 1000)
+        await page.wait_for_timeout(self._ms("click_wait"))
         state = await self.privacy(page)
         if state.get("free_models_enabled"):
             return {"ok": True, "state": state, "how": f"click:{pressed}"}
@@ -303,7 +318,7 @@ class TokenHarbor:
             await page.evaluate(FREE_POST_JS, notice)
         except PlaywrightError:
             return {"ok": False, "state": {}, "how": "post-failed"}
-        await page.wait_for_timeout(self.timeouts["click_wait"] * 1000)
+        await page.wait_for_timeout(self._ms("click_wait"))
         state = await self.privacy(page)
         return {
             "ok": bool(state.get("free_models_enabled")),
@@ -313,8 +328,7 @@ class TokenHarbor:
 
     async def create_key(self, page: Page, key_label: str) -> dict[str, Any]:
         """Mint a key through the endpoint the UI calls, from page context."""
-        await self._goto(page, self.keys_url)
-        await page.wait_for_timeout(self.timeouts["settle"] * 1000)
+        await self._goto_settled(page, self.keys_url)
         result = await page.evaluate(
             """async (label) => {
               const r = await fetch('/api/keys', {

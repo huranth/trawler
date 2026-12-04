@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import re
+import secrets
 import time
 from typing import Any, Callable
 
@@ -92,20 +92,22 @@ class TempMail(Inbox):
     def __init__(self, cfg: dict[str, Any]) -> None:
         self.cfg = cfg
         self.mail = cfg["mail"]
-        self.epin = str(
-            random.SystemRandom().randrange(
-                int(self.mail["epin_low"]), int(self.mail["epin_high"])
-            )
-        )
+        low, high = int(self.mail["epin_low"]), int(self.mail["epin_high"])
+        self.epin = str(secrets.randbelow(high - low) + low)
         local = "th" + "".join(
-            random.SystemRandom().choice("abcdefghijklmnopqrstuvwxyz0123456789")
+            secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789")
             for _ in range(12)
         )
         self.address = f"{local}@{cfg['email_domain']}"
         self._cached: list[dict[str, str]] = []
 
+    def _client(self) -> httpx.Client:
+        """Mail API client; the machine's shell proxy would break it."""
+        timeout = float(self.cfg["timeouts"]["page"])
+        return httpx.Client(timeout=timeout, trust_env=False)
+
     def _list(self) -> list[dict[str, Any]]:
-        with httpx.Client(timeout=25.0, trust_env=False) as client:
+        with self._client() as client:
             reply = client.get(
                 f"{self.mail['api']}/mails",
                 params={
@@ -119,7 +121,7 @@ class TempMail(Inbox):
         return data.get("mail_list") or []
 
     def _read(self, mail_id: str) -> str:
-        with httpx.Client(timeout=25.0, trust_env=False) as client:
+        with self._client() as client:
             reply = client.get(
                 f"{self.mail['api']}/mails/{mail_id}",
                 params={"email": self.address, "epin": self.epin},
