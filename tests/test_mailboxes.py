@@ -6,6 +6,7 @@ import asyncio
 
 import httpx
 import pytest
+from support import StubClient
 
 import config
 import mailboxes
@@ -87,24 +88,7 @@ def test_temp_mail_rejects_a_list_body(monkeypatch) -> None:
     cfg = config.load("missing.json")
     box = TempMail(cfg)
 
-    class Reply:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> list:
-            return []
-
-    class Client:
-        def __enter__(self) -> "Client":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(self, url: str, params: dict) -> Reply:
-            return Reply()
-
-    monkeypatch.setattr(box, "_client", lambda: Client())
+    monkeypatch.setattr(box, "_client", lambda: StubClient([]))
     with pytest.raises(ValueError, match="not an object"):
         box._list()
 

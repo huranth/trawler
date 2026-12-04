@@ -6,7 +6,7 @@ import subprocess
 from typing import Any
 
 import pytest
-from support import StubReply
+from support import StubClient
 
 import config
 import warp
@@ -98,22 +98,6 @@ def test_cli_raises_on_a_fatal_failure(monkeypatch: pytest.MonkeyPatch) -> None:
         _warp().cli("registration", "new", must=True)
 
 
-class StubClient:
-    """Sync httpx.Client stand-in returning one canned reply."""
-
-    def __init__(self, body: Any) -> None:
-        self.reply = StubReply(body)
-
-    def __enter__(self) -> "StubClient":
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        return None
-
-    def get(self, _url: str) -> StubReply:
-        return self.reply
-
-
 def _stub_client(monkeypatch: pytest.MonkeyPatch, body: Any) -> None:
     def client(_self: warp.Warp, timeout: float | None = None) -> StubClient:
         return StubClient(body)
@@ -189,6 +173,29 @@ def test_clean_rotates_past_a_flagged_exit(
     )
     assert unit.clean() == "203.0.113.9"
     assert flags == []
+
+
+def test_clean_rotates_when_the_precheck_itself_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit = _warp()
+    unit.warp["attempts"] = 2
+    probes: list[int] = []
+
+    def precheck(_self: warp.Warp) -> bool:
+        probes.append(1)
+        if len(probes) == 1:
+            raise warp.WarpError("probe timed out")
+        return False
+
+    monkeypatch.setattr(warp.Warp, "ensure", lambda self: None)
+    monkeypatch.setattr(warp.Warp, "needs_captcha", precheck)
+    monkeypatch.setattr(warp.Warp, "rotate", lambda self: "203.0.113.8")
+    monkeypatch.setattr(
+        warp.Warp, "exit_ip", lambda self, timeout=None: "203.0.113.9"
+    )
+    assert unit.clean() == "203.0.113.9"
+    assert len(probes) == 2
 
 
 def test_clean_does_not_rotate_after_the_last_precheck(

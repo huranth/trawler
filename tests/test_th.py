@@ -172,6 +172,12 @@ def test_confirm_email_rejects_an_expired_token() -> None:
     assert result["reason"].startswith("This link has expired")
 
 
+def test_parse_privacy_rejects_a_json_array() -> None:
+    state = th.parse_privacy("[]")
+    assert state["readable"] is False
+    assert state["free_models_enabled"] is False
+
+
 def test_privacy_marks_an_unreadable_page() -> None:
     class Dead:
         async def evaluate(self, _script: str, *_args: object) -> object:
@@ -180,3 +186,50 @@ def test_privacy_marks_an_unreadable_page() -> None:
     state = asyncio.run(_client().privacy(Dead()))
     assert state["free_models_enabled"] is False
     assert state["readable"] is False
+
+
+def test_stealth_script_speaks_the_configured_locale() -> None:
+    script = th.stealth_script("de-DE")
+    assert '"de-DE"' in script
+    assert '"de"' in script
+    assert "webdriver" in script
+
+
+def test_check_age_survives_a_box_that_is_already_ticked() -> None:
+    class Page:
+        async def check(self, _selector: str) -> None:
+            raise th.PlaywrightError("already checked")
+
+    assert asyncio.run(_client()._check_age(Page(), "input")) is None
+
+
+class NoticePage(FakeNavPage):
+    """Page with no consent button, so the notice POST is the only path."""
+
+    def __init__(self) -> None:
+        super().__init__("https://lab.test/dashboard", "")
+        self.posted: list | None = None
+
+    async def evaluate(self, script: str, *args: object) -> object:
+        if "shown_text" in script:
+            self.posted = list(args[0])
+            return None
+        if "[role=dialog]" in script:
+            return "we train on your prompts"
+        if "querySelectorAll" in script:
+            return False
+        return json.dumps({"free_models_enabled": True})
+
+
+def test_consent_post_carries_the_configured_dashboard_path() -> None:
+    cfg = config.load("missing.json")
+    cfg["dashboard_path"] = "/workspace"
+    client = th.TokenHarbor(cfg)
+    page = NoticePage()
+    result = asyncio.run(client._free_models_from_notice(page))
+    assert result["ok"] is True
+    assert page.posted == [
+        client.privacy_path,
+        "we train on your prompts",
+        "/workspace",
+    ]

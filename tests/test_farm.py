@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-from support import StubReply
+from support import StubAsyncClient
 
 import config
 import farm
@@ -186,31 +186,23 @@ def _models(
 ) -> None:
     """Point the farm's HTTP client at one canned ``/v1/models`` body."""
 
-    class Client:
-        def __init__(self, **kwargs: object) -> None:
-            if seen is not None:
-                seen.update(kwargs)
+    def client(**kwargs: object) -> StubAsyncClient:
+        if seen is not None:
+            seen.update(kwargs)
+        return StubAsyncClient(body)
 
-        async def __aenter__(self) -> "Client":
-            return self
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-        async def get(self, *_args: object, **_kwargs: object) -> StubReply:
-            return StubReply(body)
-
-    monkeypatch.setattr(farm.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(farm.httpx, "AsyncClient", client)
 
 
 def test_validate_leaves_through_the_warp_proxy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _farm(tmp_path)
+    runner.cfg["warp"]["proxy"] = "socks5://127.0.0.1:9999"
     seen: dict = {}
     _models(monkeypatch, {"data": []}, seen)
     asyncio.run(runner.validate("thk_live_x"))
-    assert seen["proxy"] == runner.cfg["warp"]["proxy"]
+    assert seen["proxy"] == "socks5://127.0.0.1:9999"
     assert seen["trust_env"] is False
 
 
@@ -328,3 +320,25 @@ def test_save_state_keeps_the_run_alive_when_disk_refuses(
     rec: dict = {"key": "thk_live_x"}
     asyncio.run(runner._save_state(Full(), rec, StubBox(None)))
     assert "state_file" not in rec
+
+
+def test_close_keeps_a_close_error_off_the_record(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+
+    class Gone:
+        async def close(self) -> None:
+            raise farm.PlaywrightError("target closed")
+
+    assert asyncio.run(runner._close(Gone())) is None
+
+
+def test_browse_turns_a_dead_browser_into_a_reason(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+
+    async def refuse(_browser: object, _proxy: str) -> object:
+        raise farm.PlaywrightError("browser has been closed")
+
+    runner.client.new_context = refuse
+    rec: dict = {}
+    asyncio.run(runner._browse(None, rec, StubBox(None)))
+    assert rec["reason"].startswith("Error: browser has been closed")
