@@ -17,14 +17,20 @@ from typing import Any, Callable
 
 import httpx
 
+import th
+
 LOG = logging.getLogger(__name__)
 
 LINK_RE = re.compile(r"""https?://[^\s"'<>)]+""", re.I)
 LINK_TAIL = ".,;:)\"'"
 POLL_ERRORS = (httpx.HTTPError, OSError, ValueError)
 
-LOCAL_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
-LOCAL_SIZE = 12
+
+def poll_reason(exc: BaseException) -> str:
+    """Error name and HTTP status only: the URL carries the address and epin."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{type(exc).__name__} {exc.response.status_code}"
+    return type(exc).__name__
 
 
 class Inbox:
@@ -61,7 +67,7 @@ class Inbox:
             try:
                 await self._refresh()
             except POLL_ERRORS as exc:
-                LOG.warning("inbox poll failed: %s", exc)
+                LOG.warning("inbox poll failed: %s", poll_reason(exc))
             else:
                 found = match()
                 if found is not None:
@@ -90,8 +96,8 @@ class TempMail(Inbox):
         self.mail = cfg["mail"]
         low, high = int(self.mail["epin_low"]), int(self.mail["epin_high"])
         self.epin = str(secrets.randbelow(high - low + 1) + low)
-        local = "th" + "".join(
-            secrets.choice(LOCAL_ALPHABET) for _ in range(LOCAL_SIZE)
+        local = str(self.mail["local_prefix"]) + th.random_string(
+            str(self.mail["local_alphabet"]), int(self.mail["local_size"])
         )
         self.address = f"{local}@{cfg['email_domain']}"
         self._bodies: dict[str, str] = {}
@@ -139,13 +145,15 @@ class TempMail(Inbox):
         return await asyncio.to_thread(self._fetch)
 
     def _fetch(self) -> list[dict[str, str]]:
+        """Bodies for the newest few only; every other mail costs a request."""
+        limit = int(self.mail["read_limit"])
         return [
             {
                 "id": str(row.get("mail_id", "")),
                 "subject": str(row.get("subject", "")),
                 "body": self._read(str(row.get("mail_id", ""))),
             }
-            for row in self._list()
+            for row in self._list()[:limit]
         ]
 
 

@@ -4,5 +4,5 @@
   "ignoreLiterals": true,
   "maxGapLines": 3,
   "format": ["python"],
-  "ignore": ["**/accounts/**", "**/__pycache__/**", "**/node_modules/**"]
+  "ignore": ["**/accounts/**", "**/__pycache__/**"]
 }

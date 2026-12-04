@@ -27,6 +27,10 @@ import config as app_config
 
 LOG = logging.getLogger(__name__)
 
+RAW_CHARS = 200
+BODY_CHARS = 400
+REASON_CHARS = 120
+
 STEALTH = """
 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
 Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
@@ -158,7 +162,7 @@ def parse_privacy(payload: str) -> dict[str, Any]:
     fallback = {"free_models_enabled": False}
     state = json_object(payload, fallback)
     if state is fallback:
-        return {**fallback, "raw": payload[:200], "readable": False}
+        return {**fallback, "raw": payload[:RAW_CHARS], "readable": False}
     return {**state, "readable": True}
 
 
@@ -175,7 +179,7 @@ def parse_key_result(result: dict[str, Any]) -> dict[str, Any]:
         "key": plain,
         "key_id": key.get("id"),
         "last4": key.get("last4"),
-        "raw": None if plain else (result.get("body") or "")[:400],
+        "raw": None if plain else (result.get("body") or "")[:BODY_CHARS],
     }
 
 
@@ -248,8 +252,9 @@ class TokenHarbor:
         """Tick the 18+ gate; some renders ship it already ticked."""
         try:
             await page.check(selector)
-        except PlaywrightError:
-            return
+        except PlaywrightError as exc:
+            # Already ticked is fine; anything else surfaces as no-progress.
+            LOG.info("age gate not clicked: %s", type(exc).__name__)
 
     async def _signup_outcome(self, page: Page) -> dict[str, Any]:
         """Read the form result: dashboard, a refusal, or a dead end."""
@@ -265,19 +270,19 @@ class TokenHarbor:
                 return {"ok": False, "reason": "needs-code", "url": page.url}
         return {"ok": False, "reason": "no-progress", "url": page.url}
 
-    async def request_verification_mail(self, page: Page) -> list[str]:
-        """Press Verify email, reload, press again; log each round."""
-        log: list[str] = []
+    async def request_verification_mail(self, page: Page) -> list[bool]:
+        """Press Verify email, reload, press again; one flag per round."""
+        presses: list[bool] = []
         await self._goto_settled(page, self.dashboard_url)
-        for rnd in range(1, int(self.rounds["verify"]) + 1):
-            pressed = await page.evaluate(VERIFY_BUTTON_JS)
-            log.append(f"r{rnd}:{pressed}")
+        for _ in range(int(self.rounds["verify"])):
+            pressed = bool(await page.evaluate(VERIFY_BUTTON_JS))
+            presses.append(pressed)
             if not pressed:
                 break
             await page.wait_for_timeout(self._ms("verify_round"))
             await page.reload(wait_until="domcontentloaded")
             await page.wait_for_timeout(self._ms("settle"))
-        return log
+        return presses
 
     async def confirm_email(self, page: Page, link: str) -> dict[str, Any]:
         """Open the mailed link; only a dashboard landing counts."""
@@ -288,7 +293,7 @@ class TokenHarbor:
         except PlaywrightError as exc:
             return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
         if confirm_failed(text):
-            return {"ok": False, "url": page.url, "reason": text[:120]}
+            return {"ok": False, "url": page.url, "reason": text[:REASON_CHARS]}
         if self.dashboard_path not in page.url:
             return {"ok": False, "url": page.url, "reason": "not-confirmed"}
         return {"ok": True, "url": page.url, "reason": None}

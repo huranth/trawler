@@ -1,12 +1,13 @@
 """Configuration for the farmer.
 
 Defaults live here in one place; ``config.json`` overrides what an operator
-actually tunes (site, counts, WARP binary, proxy). Nothing else in the tree
-carries a literal path, URL, timeout or selector.
+actually tunes (machine-local WARP binary, batch count). Nothing else in the
+tree carries a literal path, URL, timeout or selector.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,11 @@ DEFAULTS: dict[str, Any] = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     ),
+    "browser_args": [
+        "--disable-blink-features=AutomationControlled",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+    ],
     "password": {"length": 16, "suffix": "!7a"},
     "selectors": {
         "email": "input[name=email]",
@@ -71,6 +77,10 @@ DEFAULTS: dict[str, Any] = {
     "mail": {
         "api": "https://tempmail.plus/api",
         "list_limit": 20,
+        "read_limit": 3,
+        "local_prefix": "th",
+        "local_alphabet": "abcdefghijklmnopqrstuvwxyz0123456789",
+        "local_size": 12,
         "epin_low": 1000,
         "epin_high": 9999,
     },
@@ -82,29 +92,34 @@ class ConfigError(RuntimeError):
 
 
 def merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """Recursive dict merge; ``override`` wins, unknown keys are kept."""
-    out = dict(base)
+    """Recursive dict merge; ``override`` wins, unknown keys are kept.
+
+    The base is deep-copied: callers edit what they get, and a shallow copy
+    would let one caller's tweak rewrite ``DEFAULTS`` for every later load.
+    """
+    out = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(out.get(key), dict):
             out[key] = merge(out[key], value)
         else:
-            out[key] = value
+            out[key] = copy.deepcopy(value)
     return out
 
 
 def load(path: str | Path = "config.json") -> dict[str, Any]:
     """Read ``path`` over the defaults. Missing file means defaults only."""
-    clean = merge(DEFAULTS, {})
     file = Path(path)
     if not file.exists():
-        return clean
+        return merge(DEFAULTS, {})
     try:
         raw = json.loads(file.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{file}: invalid JSON at line {exc.lineno}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{file}: unreadable ({exc})") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"{file}: top level must be an object")
-    return merge(clean, raw)
+    return merge(DEFAULTS, raw)
 
 
 def positive(value: Any, name: str) -> int:

@@ -13,6 +13,8 @@ Usage:
     python farm.py --100            # 100 accounts
     python farm.py --20 --headed    # watch it work
     python farm.py --100 --keep-warp
+
+Exit codes: 0 every account produced a live key, 1 anything less, 2 bad config.
 """
 
 from __future__ import annotations
@@ -37,6 +39,9 @@ import th
 import warp
 
 LOG = logging.getLogger("farm")
+
+ERROR_CHARS = 160
+PRIVATE_MODE = 0o600
 
 
 def count_flag(argv: list[str]) -> tuple[int | None, list[str]]:
@@ -73,6 +78,30 @@ def is_free(model: dict[str, Any]) -> bool:
     return tier in ("free", "low") or model.get("free") is True
 
 
+def compact(rec: dict[str, Any]) -> dict[str, Any]:
+    """What the ledger keeps of an attempt a retry replaced: key and reason."""
+    fields = ("email", "key", "last4", "reason")
+    return {name: rec[name] for name in fields if rec.get(name)}
+
+
+def owner_only(path: Path) -> None:
+    """Owner-only mode; Windows ignores the bits, POSIX does not."""
+    try:
+        path.chmod(PRIVATE_MODE)
+    except OSError as exc:
+        LOG.warning("could not tighten %s: %s", path.name, type(exc).__name__)
+
+
+def requested_count(
+    shorthand: int | None, explicit: int | None, default: Any
+) -> int:
+    """Count from ``--100``, ``--count`` or config; two flags is a mistake."""
+    if shorthand is not None and explicit is not None:
+        raise app_config.ConfigError("give --100 or --count, not both")
+    chosen = shorthand if shorthand is not None else explicit
+    return app_config.positive(default if chosen is None else chosen, "count")
+
+
 class Farm:
     """Serial farmer; one key per account or a recorded failure."""
 
@@ -89,12 +118,17 @@ class Farm:
         self.misses = 0
 
     async def validate(self, key: str) -> dict[str, Any]:
-        """A key only counts if the API answers with it."""
+        """A key only counts if the API answers with it.
+
+        The check goes through the same WARP exit the signup used; asking from
+        the machine's own address is the one place the rotation must not leak.
+        """
         url = app_config.url(self.cfg, "models_path")
-        timeout = self.cfg["timeouts"]["page"]
         try:
             async with httpx.AsyncClient(
-                timeout=timeout, trust_env=False
+                proxy=self.cfg["warp"]["proxy"],
+                timeout=self.cfg["timeouts"]["page"],
+                trust_env=False,
             ) as client:
                 reply = await client.get(
                     url, headers={"Authorization": f"Bearer {key}"}
@@ -155,11 +189,18 @@ class Farm:
             page = await ctx.new_page()
             await self._activate(page, rec, box)
         except (PlaywrightError, OSError) as exc:
-            rec["reason"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+            rec["reason"] = f"{type(exc).__name__}: {str(exc)[:ERROR_CHARS]}"
         finally:
             if ctx is not None:
                 await self._save_state(ctx, rec, box)
-                await ctx.close()
+                await self._close(ctx)
+
+    async def _close(self, ctx: Any) -> None:
+        """Close the context without a close error replacing the real reason."""
+        try:
+            await ctx.close()
+        except (PlaywrightError, OSError) as exc:
+            LOG.warning("context did not close: %s", type(exc).__name__)
 
     async def _save_state(
         self, ctx: Any, rec: dict[str, Any], box: Any
@@ -173,6 +214,7 @@ class Farm:
         except (PlaywrightError, OSError) as exc:
             LOG.warning("state not saved for %s: %s", box.address, exc)
             return
+        owner_only(path)
         rec["state_file"] = str(path)
 
     async def _activate(self, page: Any, rec: dict[str, Any], box: Any) -> None:
@@ -183,9 +225,12 @@ class Farm:
             rec["reason"] = signup["reason"]
             return
 
-        rec["verify_presses"] = await self.client.request_verification_mail(
-            page
-        )
+        presses = await self.client.request_verification_mail(page)
+        rec["verify_presses"] = presses
+        if not any(presses):
+            rec["reason"] = "no-verify-button"
+            return
+
         link = await box.wait_for_link(
             self.cfg["site"],
             self.cfg["timeouts"]["mail_wait"],
@@ -230,9 +275,11 @@ class Farm:
         good = bool(rec.get("key")) and rec.get("live") is True
         with self.ledger.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(rec) + "\n")
+        owner_only(self.ledger)
         if good:
             with self.keys_file.open("a", encoding="utf-8") as handle:
                 handle.write(rec["key"] + "\n")
+            owner_only(self.keys_file)
             self.keys += 1
         else:
             self.misses += 1
@@ -245,8 +292,8 @@ class Farm:
 
     async def run(self) -> int:
         """Walk the requested count and return the process exit code."""
-        count = app_config.positive(self.cfg["count"], "count")
-        retries = app_config.positive(self.cfg["retries"], "retries")
+        count = int(self.cfg["count"])
+        retries = int(self.cfg["retries"])
         print(
             f"farm: {count} accounts | proxy {self.cfg['warp']['proxy']} | "
             f"rotate_each={self.rotate_each}",
@@ -256,11 +303,7 @@ class Farm:
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
                 headless=bool(self.cfg["headless"]),
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                    "--disable-dev-shm-usage",
-                ],
+                args=list(self.cfg["browser_args"]),
             )
             try:
                 for idx in range(count):
@@ -273,13 +316,21 @@ class Farm:
     async def _with_retries(
         self, browser: Any, idx: int, retries: int
     ) -> dict[str, Any]:
-        """Retry an account until the key is live or the budget runs out."""
+        """Retry an account until the key is live or the budget runs out.
+
+        A retried-away attempt may already have minted a key the site counts,
+        so its key and reason ride along in ``earlier`` instead of vanishing.
+        """
+        earlier: list[dict[str, Any]] = []
         rec: dict[str, Any] = {}
         for attempt in range(1, retries + 1):
             rec = await self.attempt(browser, idx)
             rec["attempt"] = attempt
+            if earlier:
+                rec["earlier"] = earlier
             if rec.get("live") is True or attempt == retries:
                 return rec
+            earlier.append(compact(rec))
             LOG.info(
                 "retry %s/%s after %s", attempt, retries, rec.get("reason")
             )
@@ -287,8 +338,8 @@ class Farm:
         return rec
 
     def exit_code(self) -> int:
-        """Running the whole batch and getting nothing is a failure."""
-        return 0 if self.keys else 1
+        """Zero only when every account in the batch produced a live key."""
+        return 0 if self.keys and not self.misses else 1
 
     def _summary(self, started: float, count: int) -> None:
         """Timing and totals, printed once the batch ends."""
@@ -324,9 +375,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         cfg = app_config.load(args.config)
-        requested = shorthand if shorthand is not None else args.count
-        if requested is not None:
-            cfg["count"] = app_config.positive(requested, "count")
+        cfg["count"] = requested_count(shorthand, args.count, cfg["count"])
+        cfg["retries"] = app_config.positive(cfg["retries"], "retries")
     except app_config.ConfigError as exc:
         print(f"config: {exc}", file=sys.stderr)
         return 2
