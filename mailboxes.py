@@ -51,6 +51,7 @@ class Inbox:
     address: str = ""
 
     def __init__(self) -> None:
+        """Start with nothing cached; the first refresh fills it."""
         self._cached: list[dict[str, str]] = []
 
     async def messages(self) -> list[dict[str, str]]:
@@ -110,6 +111,7 @@ class TempMail(Inbox):
     """tempmail.plus inbox; the domain that passes and actually receives."""
 
     def __init__(self, cfg: dict[str, Any]) -> None:
+        """Pick the address and the epin that reads it, both from config."""
         super().__init__()
         self.cfg = cfg
         self.mail = cfg["mail"]
@@ -169,6 +171,7 @@ class TempMail(Inbox):
         return body
 
     async def messages(self) -> list[dict[str, str]]:
+        """Newest-first mail; the blocking HTTP calls run off the loop."""
         return await asyncio.to_thread(self._fetch)
 
     def _fetch(self) -> list[dict[str, str]]:
@@ -184,6 +187,6 @@ class TempMail(Inbox):
         ]
 
 
-def make(cfg: dict[str, Any]) -> Inbox:
+def make(cfg: dict[str, Any]) -> TempMail:
     """The inbox the farmer uses. One provider is wired today."""
     return TempMail(cfg)

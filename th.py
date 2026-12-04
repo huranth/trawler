@@ -43,6 +43,10 @@ def stealth_script(locale: str) -> str:
     return STEALTH % f"[{', '.join(languages)}]"
 
 
+# Hex tail on a key label: six characters, enough to tell two runs apart in the
+# site's own key list without making the label unreadable.
+LABEL_TAIL = 3
+
 BLOCK_MARKERS = (
     "throwaway",
     "not supported for new accounts",
@@ -125,7 +129,7 @@ def password(policy: dict[str, Any]) -> str:
 
 def label(prefix: str) -> str:
     """Key label; the site only stores it, so shape is ours."""
-    return f"{prefix}-{secrets.token_hex(3)}"
+    return f"{prefix}-{secrets.token_hex(LABEL_TAIL)}"
 
 
 def first_marker(text: str, markers: tuple[str, ...]) -> str | None:
@@ -191,6 +195,7 @@ class TokenHarbor:
     """Browser-side client for the signup, verification and key endpoints."""
 
     def __init__(self, cfg: dict[str, Any]) -> None:
+        """Read the selectors, timing and endpoint paths once, at startup."""
         self.cfg = cfg
         self.selectors = cfg["selectors"]
         self.timeouts = cfg["timeouts"]

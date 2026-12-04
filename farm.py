@@ -111,6 +111,7 @@ class Farm:
     """Serial farmer; one key per account or a recorded failure."""
 
     def __init__(self, cfg: dict[str, Any]) -> None:
+        """Resolve the output folder and wire the browser, WARP and inbox."""
         self.cfg = cfg
         self.out = Path(cfg["out_dir"])
         self.out.mkdir(parents=True, exist_ok=True)
@@ -169,9 +170,8 @@ class Farm:
             email=box.address,
             password=th.password(self.cfg["password"]),
             label=th.label(self.cfg["label_prefix"]),
+            epin=box.epin,
         )
-        if hasattr(box, "epin"):
-            rec["epin"] = box.epin
 
         try:
             rec["exit"] = await self.exit_for_account()

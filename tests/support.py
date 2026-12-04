@@ -13,9 +13,11 @@ class StubReply:
         self.status_code = status
 
     def json(self) -> Any:
+        """The canned body, exactly as it was handed in."""
         return self.body
 
     def raise_for_status(self) -> None:
+        """Never raises: every double answers 200 unless it says otherwise."""
         return None
 
 
@@ -32,6 +34,7 @@ class StubClient:
         return None
 
     def get(self, *_args: object, **_kwargs: object) -> StubReply:
+        """The canned reply, whatever URL was asked for."""
         return self.reply
 
 
@@ -48,4 +51,5 @@ class StubAsyncClient:
         return None
 
     async def get(self, *_args: object, **_kwargs: object) -> StubReply:
+        """The canned reply, whatever URL was asked for."""
         return self.reply

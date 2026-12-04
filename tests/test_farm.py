@@ -60,6 +60,16 @@ def test_output_paths_come_from_config(tmp_path: Path) -> None:
     assert runner.keys_file.name == "live.txt"
 
 
+def test_a_file_that_will_not_tighten_its_mode_does_not_stop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_path: Path, _mode: int) -> None:
+        raise OSError("read-only volume")
+
+    monkeypatch.setattr(Path, "chmod", refuse)
+    farm.owner_only(tmp_path / "keys.txt")
+
+
 def test_record_writes_key_only_when_live(tmp_path: Path) -> None:
     runner = _farm(tmp_path)
     runner.record({"email": "a@lab.test", "key": "thk_live_x", "live": True})
@@ -160,6 +170,10 @@ def test_attempt_records_a_warp_failure_without_crashing(
     rec = asyncio.run(runner.attempt(browser=None, idx=0))
     assert rec["reason"] == "warp:WARP did not come up"
     assert rec["email"].endswith("@" + runner.cfg["email_domain"])
+    # The epin is the only way back into that mailbox later; lose it and the
+    # account is a dead row in the ledger.
+    assert len(rec["epin"]) == 4
+    assert rec["epin"].isdigit()
 
 
 def test_retries_a_failed_attempt_until_one_lands(tmp_path: Path) -> None:

@@ -45,6 +45,7 @@ class Warp:
     """Thin wrapper over the WARP CLI plus exit-IP checks through its proxy."""
 
     def __init__(self, cfg: dict[str, Any]) -> None:
+        """Hold the proxy, the CLI handle and the user agent the site sees."""
         self.cfg = cfg
         self.warp = cfg["warp"]
         self.proxy = self.warp["proxy"]
