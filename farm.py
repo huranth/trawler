@@ -351,12 +351,14 @@ class Farm:
             flush=True,
         )
         started = time.time()
+        # Before the browser: the file means "what this run minted", so a run
+        # that dies at launch leaves it empty, not last run's keys.
+        self._open_batch()
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
                 headless=bool(self.cfg["headless"]),
                 args=list(self.cfg["browser_args"]),
             )
-            self._open_batch()
             try:
                 for idx in range(count):
                     rec = await self._with_retries(browser, idx, retries)

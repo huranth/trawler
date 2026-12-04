@@ -155,7 +155,6 @@ def test_mint_records_a_dead_key(tmp_path: Path) -> None:
     rec = _mint_with(tmp_path, {"live": False, "status": 401})
     assert rec["live"] is False
     assert rec["reason"] == "key-dead-on-arrival"
-    assert rec["reason"] == "key-dead-on-arrival"
 
 
 def test_attempt_records_a_warp_failure_without_crashing(
@@ -540,6 +539,31 @@ def test_a_second_batch_keeps_only_its_own_keys(
     _run_batch(runner, monkeypatch, FakeBrowser())
     assert runner.keys_file.read_text().splitlines() == ["thk_live_second"]
     assert len(runner.ledger.read_text().splitlines()) == 2
+
+
+def test_a_run_that_cannot_start_a_browser_leaves_no_stale_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _farm(tmp_path)
+    runner.keys_file.write_text("thk_live_from_yesterday\n")
+
+    class DeadChromium:
+        async def launch(self, **_kwargs: object) -> object:
+            raise farm.PlaywrightError("no browser here")
+
+    class DeadPlaywright:
+        chromium = DeadChromium()
+
+        async def __aenter__(self) -> DeadPlaywright:
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    monkeypatch.setattr(farm, "async_playwright", lambda: DeadPlaywright())
+    with pytest.raises(farm.PlaywrightError):
+        asyncio.run(runner.run())
+    assert runner.keys_file.read_text() == ""
 
 
 def test_activate_records_a_broken_inbox_as_a_reason(tmp_path: Path) -> None:
