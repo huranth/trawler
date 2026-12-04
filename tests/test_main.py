@@ -33,9 +33,26 @@ def test_shorthand_sets_count() -> None:
     assert StubFarm.seen["count"] == 100
 
 
-def test_explicit_count_wins() -> None:
+def test_explicit_count_is_used() -> None:
     farm.main(["--count", "7"])
     assert StubFarm.seen["count"] == 7
+
+
+def test_two_count_flags_are_refused() -> None:
+    assert farm.main(["--100", "--count", "7"]) == 2
+
+
+def test_config_count_is_the_fallback(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"count": 4}')
+    farm.main(["--config", str(cfg)])
+    assert StubFarm.seen["count"] == 4
+
+
+def test_bad_retries_in_config_exits_two(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"retries": 0}')
+    assert farm.main(["--config", str(cfg)]) == 2
 
 
 def test_headed_flips_headless() -> None:
@@ -66,3 +83,7 @@ def test_unreadable_config_exits_two(tmp_path: Path) -> None:
     broken = tmp_path / "config.json"
     broken.write_text("{nope")
     assert farm.main(["--config", str(broken)]) == 2
+
+
+def test_a_directory_as_config_exits_two(tmp_path: Path) -> None:
+    assert farm.main(["--config", str(tmp_path)]) == 2

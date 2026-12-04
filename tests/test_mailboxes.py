@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 
 import config
+import mailboxes
 from mailboxes import Inbox, TempMail
 
 
@@ -105,3 +107,30 @@ def test_temp_mail_rejects_a_list_body(monkeypatch) -> None:
     monkeypatch.setattr(box, "_client", lambda: Client())
     with pytest.raises(ValueError, match="not an object"):
         box._list()
+
+
+def test_poll_reason_drops_the_url_and_keeps_the_status() -> None:
+    request = httpx.Request("GET", "https://tempmail.plus/api?email=a@b&epin=1")
+    response = httpx.Response(429, request=request)
+    exc = httpx.HTTPStatusError("429", request=request, response=response)
+    assert mailboxes.poll_reason(exc) == "HTTPStatusError 429"
+
+
+def test_poll_reason_drops_a_connection_url() -> None:
+    exc = httpx.ConnectError("failed for https://tempmail.plus/x?email=a")
+    assert mailboxes.poll_reason(exc) == "ConnectError"
+
+
+def test_temp_mail_reads_only_the_newest_few(monkeypatch) -> None:
+    cfg = config.load("missing.json")
+    box = TempMail(cfg)
+    rows = [{"mail_id": str(n), "subject": "s"} for n in range(9)]
+    reads: list[str] = []
+
+    monkeypatch.setattr(box, "_list", lambda: rows)
+    monkeypatch.setattr(
+        box, "_read", lambda mail_id: reads.append(mail_id) or "body"
+    )
+    fetched = box._fetch()
+    assert len(fetched) == cfg["mail"]["read_limit"]
+    assert reads == ["0", "1", "2"]

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from support import StubReply
 
 import config
 import farm
@@ -74,11 +75,15 @@ def test_record_rejects_key_without_live_flag(tmp_path: Path) -> None:
     assert not runner.keys_file.exists()
 
 
-def test_exit_code_zero_only_with_a_key(tmp_path: Path) -> None:
+def test_exit_code_zero_only_when_the_whole_batch_landed(
+    tmp_path: Path,
+) -> None:
     runner = _farm(tmp_path)
     assert runner.exit_code() == 1
     runner.keys = 1
     assert runner.exit_code() == 0
+    runner.misses = 1
+    assert runner.exit_code() == 1
 
 
 class StubSite:
@@ -154,6 +159,9 @@ def test_retries_a_dead_key_until_it_lives(tmp_path: Path) -> None:
     rec = asyncio.run(runner._with_retries(None, 0, 3))
     assert rec["live"] is True
     assert rec["attempt"] == 2
+    assert rec["earlier"] == [
+        {"key": "thk_live_a", "reason": "key-dead-on-arrival"}
+    ]
 
 
 def test_retries_stop_at_the_budget(tmp_path: Path) -> None:
@@ -163,35 +171,47 @@ def test_retries_stop_at_the_budget(tmp_path: Path) -> None:
     async def attempt(_browser: object, _idx: int) -> dict:
         nonlocal calls
         calls += 1
-        return {"key": "thk_live_a", "live": False}
+        return {"key": "thk_live_a", "live": False, "reason": "dead"}
 
     runner.attempt = attempt
     runner.cfg["timeouts"]["retry_backoff"] = 0.0
     rec = asyncio.run(runner._with_retries(None, 0, 3))
     assert calls == 3
     assert rec["live"] is False
+    assert len(rec["earlier"]) == 2
 
 
-def _models(monkeypatch: pytest.MonkeyPatch, body: object) -> None:
+def _models(
+    monkeypatch: pytest.MonkeyPatch, body: object, seen: dict | None = None
+) -> None:
     """Point the farm's HTTP client at one canned ``/v1/models`` body."""
 
-    class Reply:
-        status_code = 200
-
-        def json(self) -> object:
-            return body
-
     class Client:
+        def __init__(self, **kwargs: object) -> None:
+            if seen is not None:
+                seen.update(kwargs)
+
         async def __aenter__(self) -> "Client":
             return self
 
         async def __aexit__(self, *args: object) -> None:
             return None
 
-        async def get(self, *_args: object, **_kwargs: object) -> Reply:
-            return Reply()
+        async def get(self, *_args: object, **_kwargs: object) -> StubReply:
+            return StubReply(body)
 
-    monkeypatch.setattr(farm.httpx, "AsyncClient", lambda **_: Client())
+    monkeypatch.setattr(farm.httpx, "AsyncClient", Client)
+
+
+def test_validate_leaves_through_the_warp_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _farm(tmp_path)
+    seen: dict = {}
+    _models(monkeypatch, {"data": []}, seen)
+    asyncio.run(runner.validate("thk_live_x"))
+    assert seen["proxy"] == runner.cfg["warp"]["proxy"]
+    assert seen["trust_env"] is False
 
 
 def test_validate_rejects_a_models_body_that_is_not_a_list(
@@ -239,16 +259,22 @@ class StubBox:
 class StubFlow:
     """Site client that stops at whichever step the test picks."""
 
-    def __init__(self, signup: dict, confirm: dict | None = None) -> None:
+    def __init__(
+        self,
+        signup: dict,
+        confirm: dict | None = None,
+        presses: list[bool] | None = None,
+    ) -> None:
         self.signup_result = signup
         self.confirm_result = confirm
+        self.presses = [True] if presses is None else presses
         self.confirmed_with = ""
 
     async def signup(self, _page: object, _email: str, _secret: str) -> dict:
         return self.signup_result
 
-    async def request_verification_mail(self, _page: object) -> list[str]:
-        return ["r1:True"]
+    async def request_verification_mail(self, _page: object) -> list[bool]:
+        return list(self.presses)
 
     async def confirm_email(self, _page: object, link: str) -> dict:
         self.confirmed_with = link
@@ -259,20 +285,21 @@ class StubFlow:
 @pytest.mark.parametrize(
     "case",
     [
-        ({"ok": False, "reason": "throwaway"}, None, False, "throwaway"),
-        ({"ok": True}, None, True, "no-confirmation-mail"),
+        ({"ok": False, "reason": "throwaway"}, [True], False, "throwaway"),
+        ({"ok": True}, [False], True, "no-verify-button"),
+        ({"ok": True}, [True], True, "no-confirmation-mail"),
     ],
 )
 def test_activate_stops_where_the_flow_breaks(
-    case: tuple[dict, str | None, bool, str], tmp_path: Path
+    case: tuple[dict, list[bool], bool, str], tmp_path: Path
 ) -> None:
-    signup, link, presses, reason = case
+    signup, presses, kept, reason = case
     runner = _farm(tmp_path)
-    runner.client = StubFlow(signup)
+    runner.client = StubFlow(signup, presses=presses)
     rec: dict = {"email": "lab@mail.test", "password": "x"}
-    asyncio.run(runner._activate(None, rec, StubBox(link)))
+    asyncio.run(runner._activate(None, rec, StubBox(None)))
     assert rec["reason"] == reason
-    assert ("verify_presses" in rec) is presses
+    assert ("verify_presses" in rec) is kept
 
 
 def test_activate_records_a_refused_confirmation(tmp_path: Path) -> None:

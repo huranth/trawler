@@ -59,3 +59,17 @@ def test_positive_accepts_one() -> None:
 def test_url_joins_without_double_slash() -> None:
     cfg = {"site": "https://lab.test/", "dashboard_path": "/dashboard"}
     assert config.url(cfg, "dashboard_path") == "https://lab.test/dashboard"
+
+
+def test_a_loaded_config_cannot_edit_the_defaults(tmp_path: Path) -> None:
+    first = config.load(tmp_path / "absent.json")
+    first["timeouts"]["page"] = 1.0
+    first["warp"]["rotate_each"] = False
+    second = config.load(tmp_path / "absent.json")
+    assert second["timeouts"]["page"] == config.DEFAULTS["timeouts"]["page"]
+    assert second["warp"]["rotate_each"] is True
+
+
+def test_an_unreadable_config_is_a_config_error(tmp_path: Path) -> None:
+    with pytest.raises(config.ConfigError, match="unreadable"):
+        config.load(tmp_path)

@@ -6,6 +6,7 @@ import subprocess
 from typing import Any
 
 import pytest
+from support import StubReply
 
 import config
 import warp
@@ -97,19 +98,11 @@ def test_cli_raises_on_a_fatal_failure(monkeypatch: pytest.MonkeyPatch) -> None:
         _warp().cli("registration", "new", must=True)
 
 
-class Reply:
-    """Minimal httpx reply carrying whatever body the test wants."""
-
-    def __init__(self, body: Any) -> None:
-        self.body = body
-
-    def json(self) -> Any:
-        return self.body
-
-
 class StubClient:
+    """Sync httpx.Client stand-in returning one canned reply."""
+
     def __init__(self, body: Any) -> None:
-        self.body = body
+        self.reply = StubReply(body)
 
     def __enter__(self) -> "StubClient":
         return self
@@ -117,8 +110,8 @@ class StubClient:
     def __exit__(self, *args: object) -> None:
         return None
 
-    def get(self, _url: str) -> Reply:
-        return Reply(self.body)
+    def get(self, _url: str) -> StubReply:
+        return self.reply
 
 
 def _stub_client(monkeypatch: pytest.MonkeyPatch, body: Any) -> None:
@@ -168,3 +161,50 @@ def test_rotate_gives_up_when_the_address_never_changes(
     )
     with pytest.raises(warp.WarpError, match="no new exit"):
         unit.rotate()
+
+
+def test_clean_returns_an_exit_that_needs_no_captcha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit = _warp()
+    monkeypatch.setattr(warp.Warp, "ensure", lambda self: None)
+    monkeypatch.setattr(warp.Warp, "needs_captcha", lambda self: False)
+    monkeypatch.setattr(
+        warp.Warp, "exit_ip", lambda self, timeout=None: "203.0.113.9"
+    )
+    assert unit.clean() == "203.0.113.9"
+
+
+def test_clean_rotates_past_a_flagged_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit = _warp()
+    unit.warp["attempts"] = 2
+    flags = [True, False]
+    monkeypatch.setattr(warp.Warp, "ensure", lambda self: None)
+    monkeypatch.setattr(warp.Warp, "needs_captcha", lambda self: flags.pop(0))
+    monkeypatch.setattr(warp.Warp, "rotate", lambda self: "203.0.113.8")
+    monkeypatch.setattr(
+        warp.Warp, "exit_ip", lambda self, timeout=None: "203.0.113.9"
+    )
+    assert unit.clean() == "203.0.113.9"
+    assert flags == []
+
+
+def test_clean_does_not_rotate_after_the_last_precheck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit = _warp()
+    unit.warp["attempts"] = 2
+    rotations: list[int] = []
+    monkeypatch.setattr(warp.Warp, "ensure", lambda self: None)
+    monkeypatch.setattr(warp.Warp, "needs_captcha", lambda self: True)
+
+    def rotate(_self: warp.Warp) -> str:
+        rotations.append(1)
+        return "203.0.113.8"
+
+    monkeypatch.setattr(warp.Warp, "rotate", rotate)
+    with pytest.raises(warp.WarpError, match="no new exit"):
+        unit.clean()
+    assert len(rotations) == 1
