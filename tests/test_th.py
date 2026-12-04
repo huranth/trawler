@@ -196,11 +196,15 @@ def test_stealth_script_speaks_the_configured_locale() -> None:
 
 
 def test_check_age_survives_a_box_that_is_already_ticked() -> None:
+    seen: list[float] = []
+
     class Page:
-        async def check(self, _selector: str) -> None:
+        async def check(self, _selector: str, timeout: float) -> None:
+            seen.append(timeout)
             raise th.PlaywrightError("already checked")
 
     assert asyncio.run(_client()._check_age(Page(), "input")) is None
+    assert seen == [45_000.0]
 
 
 class NoticePage(FakeNavPage):

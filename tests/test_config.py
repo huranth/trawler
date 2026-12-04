@@ -73,3 +73,24 @@ def test_a_loaded_config_cannot_edit_the_defaults(tmp_path: Path) -> None:
 def test_an_unreadable_config_is_a_config_error(tmp_path: Path) -> None:
     with pytest.raises(config.ConfigError, match="unreadable"):
         config.load(tmp_path)
+
+
+def test_validate_refuses_a_timeout_that_is_not_a_number(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"timeouts": {"page": "soon"}}))
+    with pytest.raises(config.ConfigError, match="timeouts.page"):
+        config.load(path)
+
+
+def test_validate_refuses_a_zero_round_count(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"rounds": {"verify": 0}}))
+    with pytest.raises(config.ConfigError, match="rounds.verify"):
+        config.load(path)
+
+
+def test_numbers_walk_finds_the_nested_leaves() -> None:
+    found = dict(config.numbers({"a": 1, "b": {"c": 2.5, "d": "x", "e": True}}))
+    assert found == {"a": 1, "b.c": 2.5}

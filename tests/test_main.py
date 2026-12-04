@@ -55,6 +55,12 @@ def test_bad_retries_in_config_exits_two(tmp_path: Path) -> None:
     assert farm.main(["--config", str(cfg)]) == 2
 
 
+def test_bad_timeout_in_config_exits_two(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"timeouts": {"page": "soon"}}')
+    assert farm.main(["--config", str(cfg)]) == 2
+
+
 def test_headed_flips_headless() -> None:
     farm.main(["--headed"])
     assert StubFarm.seen["headless"] is False
@@ -79,11 +85,13 @@ def test_zero_count_is_a_config_error() -> None:
     assert farm.main(["--count", "0"]) == 2
 
 
-def test_unreadable_config_exits_two(tmp_path: Path) -> None:
-    broken = tmp_path / "config.json"
-    broken.write_text("{nope")
-    assert farm.main(["--config", str(broken)]) == 2
-
-
-def test_a_directory_as_config_exits_two(tmp_path: Path) -> None:
-    assert farm.main(["--config", str(tmp_path)]) == 2
+@pytest.mark.parametrize("shape", ["unreadable", "directory"])
+def test_a_config_that_cannot_be_read_exits_two(
+    shape: str, tmp_path: Path
+) -> None:
+    if shape == "directory":
+        source = tmp_path
+    else:
+        source = tmp_path / "config.json"
+        source.write_text("{nope")
+    assert farm.main(["--config", str(source)]) == 2

@@ -49,6 +49,16 @@ def _farm(tmp_path: Path) -> farm.Farm:
     return farm.Farm(cfg)
 
 
+def test_output_paths_come_from_config(tmp_path: Path) -> None:
+    cfg = config.load(tmp_path / "absent.json")
+    cfg["out_dir"] = str(tmp_path / "out")
+    cfg["paths"]["ledger"] = "run.jsonl"
+    cfg["paths"]["keys"] = "live.txt"
+    runner = farm.Farm(cfg)
+    assert runner.ledger.name == "run.jsonl"
+    assert runner.keys_file.name == "live.txt"
+
+
 def test_record_writes_key_only_when_live(tmp_path: Path) -> None:
     runner = _farm(tmp_path)
     runner.record({"email": "a@lab.test", "key": "thk_live_x", "live": True})
