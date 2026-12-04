@@ -287,7 +287,9 @@ def main(argv: list[str] | None = None) -> int:
     shorthand, rest = count_flag(argv if argv is not None else sys.argv[1:])
     args = build_parser().parse_args(rest)
     cfg = app_config.load(args.config)
-    cfg["count"] = shorthand or args.count or cfg["count"]
+    requested = shorthand if shorthand is not None else args.count
+    if requested is not None:
+        cfg["count"] = app_config.positive(requested, "count")
     if args.headed:
         cfg["headless"] = False
     if args.headless:

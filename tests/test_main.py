@@ -51,3 +51,8 @@ def test_keep_warp_stops_per_account_rotation() -> None:
 def test_run_failure_code_surfaces(monkeypatch: pytest.MonkeyPatch) -> None:
     StubFarm.code = 1
     assert farm.main(["--1"]) == 1
+
+
+def test_zero_count_is_rejected() -> None:
+    with pytest.raises(config.ConfigError):
+        farm.main(["--count", "0"])

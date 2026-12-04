@@ -42,6 +42,7 @@ DEFAULTS: dict[str, Any] = {
         "mail_wait": 180.0,
         "mail_poll": 6.0,
         "click_wait": 5.0,
+        "signup_rounds": 60,
         "warp_ip": 25.0,
         "warp_rotate": 45.0,
         "precheck": 20.0,

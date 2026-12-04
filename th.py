@@ -196,7 +196,8 @@ class TokenHarbor:
             return
 
     async def _signup_outcome(self, page: Page) -> dict[str, Any]:
-        for _ in range(30):
+        rounds = int(self.timeouts["signup_rounds"])
+        for _ in range(rounds):
             await page.wait_for_timeout(500)
             if "/dashboard" in page.url:
                 return {"ok": True, "url": page.url}
@@ -262,11 +263,16 @@ class TokenHarbor:
         if state.get("free_models_enabled"):
             return {"ok": True, "state": state, "how": "already-on"}
 
+        result: dict[str, Any] = {
+            "ok": False,
+            "state": state,
+            "how": "no-attempt",
+        }
         for _ in range(rounds):
             result = await self._free_models_round(page)
             if result["ok"]:
                 return result
-        return {"ok": False, "state": result["state"], "how": "no-effect"}
+        return result
 
     async def _free_models_round(self, page: Page) -> dict[str, Any]:
         await self._goto(page, self.dashboard_url)
