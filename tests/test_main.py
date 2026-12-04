@@ -1,4 +1,5 @@
 """Process-level wiring: flags reach config, the exit code comes back."""
+
 from __future__ import annotations
 
 import pytest

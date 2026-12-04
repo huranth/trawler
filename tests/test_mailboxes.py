@@ -1,4 +1,5 @@
 """Inbox polling and shared link handling."""
+
 from __future__ import annotations
 
 import asyncio
@@ -45,7 +46,11 @@ def test_links_skips_other_hosts() -> None:
 def test_links_trims_sentence_punctuation() -> None:
     box = FakeInbox([])
     box._cached = [
-        {"id": "1", "subject": "s", "body": "open https://lab.test/v?t=abc. Thanks"}
+        {
+            "id": "1",
+            "subject": "s",
+            "body": "open https://lab.test/v?t=abc. Thanks",
+        }
     ]
     assert box.links("lab.test") == ["https://lab.test/v?t=abc"]
 
@@ -53,7 +58,10 @@ def test_links_trims_sentence_punctuation() -> None:
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        ("read https://lab.test/verify?token=abc now", "https://lab.test/verify?token=abc"),
+        (
+            "read https://lab.test/verify?token=abc now",
+            "https://lab.test/verify?token=abc",
+        ),
         ("nothing here", None),
     ],
 )
