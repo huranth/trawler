@@ -162,7 +162,7 @@ def test_rotate_gives_up_when_the_address_never_changes(
 ) -> None:
     unit = _warp()
     unit.warp.update(rotate_settle=0.0, rotate_poll=0.0, timeout_rotate=0.01)
-    monkeypatch.setattr(warp.Warp, "cli", lambda self, *a, **k: "")
+    monkeypatch.setattr(warp.Warp, "cli", lambda self, *_, **__: "")
     monkeypatch.setattr(
         warp.Warp, "exit_ip", lambda self, timeout=None: "203.0.113.7"
     )
