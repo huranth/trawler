@@ -36,6 +36,10 @@ python farm.py --50 --keep-warp
 Faster, but one exit starts collecting Turnstile after a signup or two, so a
 long run spends the difference on retries.
 
+`--100` is shorthand for `--count 100`; give one or the other. Exit code 0
+means every account in the batch minted a live key, 1 means at least one did
+not, 2 means the config was refused before anything ran.
+
 ## output
 
 - `accounts/keys.txt` - validated `thk_live_` keys, one per line
