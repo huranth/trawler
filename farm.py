@@ -43,7 +43,7 @@ def count_flag(argv: list[str]) -> tuple[int | None, list[str]]:
     """Accept ``--100`` as shorthand for ``--count 100``."""
     count, rest = None, []
     for arg in argv:
-        match = re.fullmatch(r"--(\d{1,4})", arg)
+        match = re.fullmatch(r"--(\d+)", arg)
         if match:
             count = int(match.group(1))
         else:
@@ -51,9 +51,26 @@ def count_flag(argv: list[str]) -> tuple[int | None, list[str]]:
     return count, rest
 
 
-def short_key(key: str) -> str:
-    """Readable key stub for the progress line; never the whole secret."""
-    return f"{key[:14]}..{key[-4:]}" if key else ""
+def key_tail(rec: dict[str, Any]) -> str:
+    """Last four digits of a key, or the failure reason."""
+    tail = rec.get("last4")
+    if tail:
+        return f"..{tail}"
+    return rec.get("reason") or "?"
+
+
+def models_from(payload: Any) -> list[dict[str, Any]] | None:
+    """Model rows out of the API body; ``None`` when the shape is wrong."""
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return None
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def is_free(model: dict[str, Any]) -> bool:
+    """Free-route model: the tier says so, or the flag does."""
+    tier = str(model.get("tier", "")).lower()
+    return tier in ("free", "low") or model.get("free") is True
 
 
 class Farm:
@@ -84,20 +101,17 @@ class Farm:
                 )
                 if reply.status_code != 200:
                     return {"live": False, "status": reply.status_code}
-                models = reply.json().get("data") or []
+                payload = reply.json()
         except (httpx.HTTPError, ValueError) as exc:
             return {"live": False, "reason": type(exc).__name__}
-        free = [
-            model.get("id")
-            for model in models
-            if str(model.get("tier", "")).lower() in ("free", "low")
-            or model.get("free") is True
-        ]
+        rows = models_from(payload)
+        if rows is None:
+            return {"live": False, "reason": "bad-models-body"}
         return {
             "live": True,
             "status": 200,
-            "models": len(models),
-            "free_models": len(free),
+            "models": len(rows),
+            "free_models": sum(1 for row in rows if is_free(row)),
         }
 
     async def exit_for_account(self) -> str:
@@ -108,39 +122,49 @@ class Farm:
 
     async def attempt(self, browser: Any, idx: int) -> dict[str, Any]:
         """One pass over the whole flow; returns the record either way."""
-        cfg = self.cfg
         rec: dict[str, Any] = {
             "idx": idx,
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
-        try:
-            rec["exit"] = await self.exit_for_account()
-        except warp.WarpError as exc:
-            return {**rec, "reason": f"warp:{exc}"}
-
-        box = mailboxes.make(cfg)
+        box = mailboxes.make(self.cfg)
         rec.update(
             email=box.address,
-            password=th.password(cfg["password"]),
-            label=th.label(cfg["label_prefix"]),
+            password=th.password(self.cfg["password"]),
+            label=th.label(self.cfg["label_prefix"]),
         )
         if hasattr(box, "epin"):
             rec["epin"] = box.epin
 
-        ctx = await self.client.new_context(browser, cfg["warp"]["proxy"])
         try:
+            rec["exit"] = await self.exit_for_account()
+        except warp.WarpError as exc:
+            rec["reason"] = f"warp:{exc}"
+            return rec
+        await self._browse(browser, rec, box)
+        return rec
+
+    async def _browse(
+        self, browser: Any, rec: dict[str, Any], box: Any
+    ) -> None:
+        """Browser phase; a broken page records a miss, never ends the run."""
+        ctx = None
+        try:
+            ctx = await self.client.new_context(
+                browser, self.cfg["warp"]["proxy"]
+            )
             page = await ctx.new_page()
             await self._activate(page, rec, box)
         except (PlaywrightError, OSError) as exc:
             rec["reason"] = f"{type(exc).__name__}: {str(exc)[:160]}"
         finally:
-            await self._save_state(ctx, rec, box)
-            await ctx.close()
-        return rec
+            if ctx is not None:
+                await self._save_state(ctx, rec, box)
+                await ctx.close()
 
     async def _save_state(
         self, ctx: Any, rec: dict[str, Any], box: Any
     ) -> None:
+        """Keep the browser session for an account that produced a key."""
         if not rec.get("key"):
             return
         path = self.out / f"{box.address.replace('@', '_at_')}.state.json"
@@ -152,7 +176,7 @@ class Farm:
         rec["state_file"] = str(path)
 
     async def _activate(self, page: Any, rec: dict[str, Any], box: Any) -> None:
-        """Signup through key mint; every step records its own outcome."""
+        """Signup through confirmation; each step records its own outcome."""
         signup = await self.client.signup(page, rec["email"], rec["password"])
         rec["signup"] = signup
         if not signup["ok"]:
@@ -183,6 +207,9 @@ class Farm:
         free = await self.client.enable_free_models(page)
         rec["free_models_enabled"] = free["ok"]
         rec["privacy"] = free.get("state")
+        if not free["ok"]:
+            rec["reason"] = f"free-models-{free['how']}"
+            return
 
         mint = await self.client.create_key(page, rec["label"])
         rec.update(
@@ -211,8 +238,10 @@ class Farm:
             self.misses += 1
         done = self.keys + self.misses
         state = "ok  " if good else "fail"
-        detail = short_key(rec.get("key") or "") or rec.get("reason", "?")
-        print(f"[{done:>3}] {state} {detail:<24} {rec['email']}", flush=True)
+        print(
+            f"[{done:>3}] {state} {key_tail(rec):<8} {rec.get('email', '-')}",
+            flush=True,
+        )
 
     async def run(self) -> int:
         """Walk the requested count and return the process exit code."""
@@ -244,16 +273,17 @@ class Farm:
     async def _with_retries(
         self, browser: Any, idx: int, retries: int
     ) -> dict[str, Any]:
+        """Retry an account until the key is live or the budget runs out."""
         rec: dict[str, Any] = {}
         for attempt in range(1, retries + 1):
             rec = await self.attempt(browser, idx)
             rec["attempt"] = attempt
-            if rec.get("key") or attempt == retries:
+            if rec.get("live") is True or attempt == retries:
                 return rec
             LOG.info(
                 "retry %s/%s after %s", attempt, retries, rec.get("reason")
             )
-            await asyncio.sleep(3 * attempt)
+            await asyncio.sleep(self.cfg["timeouts"]["retry_backoff"] * attempt)
         return rec
 
     def exit_code(self) -> int:
@@ -261,6 +291,7 @@ class Farm:
         return 0 if self.keys else 1
 
     def _summary(self, started: float, count: int) -> None:
+        """Timing and totals, printed once the batch ends."""
         spent = time.time() - started
         rate = count / spent * 60 if spent else 0.0
         print(f"\nkeys: {self.keys}/{count} -> {self.keys_file}")
@@ -270,11 +301,13 @@ class Farm:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """CLI flags; count also accepts the ``--100`` shorthand upstream."""
     parser = argparse.ArgumentParser(description="Token Harbor key farmer")
     parser.add_argument("--config", default="config.json")
     parser.add_argument("--count", type=int)
-    parser.add_argument("--headed", action="store_true")
-    parser.add_argument("--headless", action="store_true")
+    screen = parser.add_mutually_exclusive_group()
+    screen.add_argument("--headed", dest="headless", action="store_false")
+    screen.add_argument("--headless", dest="headless", action="store_true")
     parser.add_argument(
         "--keep-warp",
         action="store_true",
@@ -284,20 +317,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse flags, load config, run the batch; 2 means bad config."""
     shorthand, rest = count_flag(argv if argv is not None else sys.argv[1:])
     args = build_parser().parse_args(rest)
-    cfg = app_config.load(args.config)
-    requested = shorthand if shorthand is not None else args.count
-    if requested is not None:
-        cfg["count"] = app_config.positive(requested, "count")
-    if args.headed:
-        cfg["headless"] = False
-    if args.headless:
-        cfg["headless"] = True
-    if args.keep_warp:
-        cfg["warp"]["rotate_each"] = False
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        cfg = app_config.load(args.config)
+        requested = shorthand if shorthand is not None else args.count
+        if requested is not None:
+            cfg["count"] = app_config.positive(requested, "count")
+    except app_config.ConfigError as exc:
+        print(f"config: {exc}", file=sys.stderr)
+        return 2
+    if args.headless is not None:
+        cfg["headless"] = args.headless
+    if args.keep_warp:
+        cfg["warp"]["rotate_each"] = False
     return asyncio.run(Farm(cfg).run())
 
 

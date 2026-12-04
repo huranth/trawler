@@ -5,14 +5,15 @@ src = ["."]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "C901", "B", "BLE", "PTH", "SIM"]
-ignore = ["S101", "S311"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 8
 
-[tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S105", "S106"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.vulture]
+paths = ["."]
+min_confidence = 60
+ignore_decorators = ["@pytest.fixture"]

@@ -1,7 +1,7 @@
 """Configuration for the farmer.
 
 Defaults live here in one place; ``config.json`` overrides what an operator
-actually tunes (site, counts, proxy, mail provider). Nothing else in the tree
+actually tunes (site, counts, WARP binary, proxy). Nothing else in the tree
 carries a literal path, URL, timeout or selector.
 """
 
@@ -15,14 +15,19 @@ DEFAULTS: dict[str, Any] = {
     "site": "https://tokenharbor.ai",
     "signup_path": "/login?mode=signup",
     "dashboard_path": "/dashboard",
-    "keys_path": "/dashboard/api-keys",
+    "keys_page_path": "/dashboard/api-keys",
+    "models_path": "/v1/models",
     "precheck_path": "/api/auth/signup-precheck?fp=",
+    "privacy_path": "/api/me/privacy",
+    "keys_post_path": "/api/keys",
     "count": 5,
     "headless": True,
     "retries": 3,
     "out_dir": "accounts",
     "label_prefix": "lab",
     "email_domain": "mailto.plus",
+    "locale": "en-US",
+    "viewport": {"width": 1440, "height": 900},
     "user_agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -42,13 +47,12 @@ DEFAULTS: dict[str, Any] = {
         "mail_wait": 180.0,
         "mail_poll": 6.0,
         "click_wait": 5.0,
-        "signup_rounds": 60,
-        "warp_ip": 25.0,
-        "warp_rotate": 45.0,
-        "precheck": 20.0,
+        "poll": 0.5,
+        "retry_backoff": 3.0,
     },
+    "rounds": {"signup": 60, "verify": 3, "consent": 3},
     "warp": {
-        "cli": r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
+        "cli": "warp-cli",
         "proxy": "socks5://127.0.0.1:40000",
         "ip_service": "https://api64.ipify.org?format=json",
         "rotate_each": True,
@@ -57,6 +61,12 @@ DEFAULTS: dict[str, Any] = {
         "boot_poll": 2.0,
         "rotate_poll": 2.0,
         "rotate_settle": 5.0,
+        "timeout_cli": 60.0,
+        "timeout_register": 90.0,
+        "timeout_ip": 25.0,
+        "timeout_probe": 12.0,
+        "timeout_rotate": 45.0,
+        "timeout_precheck": 20.0,
     },
     "mail": {
         "api": "https://tempmail.plus/api",
@@ -64,7 +74,6 @@ DEFAULTS: dict[str, Any] = {
         "epin_low": 1000,
         "epin_high": 9999,
     },
-    "api": {"models_path": "/v1/models"},
 }
 
 
@@ -85,16 +94,17 @@ def merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
 
 def load(path: str | Path = "config.json") -> dict[str, Any]:
     """Read ``path`` over the defaults. Missing file means defaults only."""
+    clean = merge(DEFAULTS, {})
     file = Path(path)
     if not file.exists():
-        return merge(DEFAULTS, {})
+        return clean
     try:
         raw = json.loads(file.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{file}: invalid JSON at line {exc.lineno}") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"{file}: top level must be an object")
-    return merge(DEFAULTS, raw)
+    return merge(clean, raw)
 
 
 def positive(value: Any, name: str) -> int:

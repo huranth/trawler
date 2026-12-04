@@ -14,6 +14,7 @@ class FakeInbox(Inbox):
     """Inbox with canned bodies, so the polling logic runs without network."""
 
     def __init__(self, bodies: list[str]) -> None:
+        super().__init__()
         self.bodies = bodies
 
     async def messages(self) -> list[dict[str, str]]:
@@ -71,15 +72,36 @@ def test_wait_for_link(body: str, expected: str | None) -> None:
     assert got == expected
 
 
-def test_wait_for_code_reads_six_digits() -> None:
-    box = FakeInbox(["your code is 123456"])
-    code = asyncio.run(box.wait_for_code(timeout=1.0, poll=0.01))
-    assert code == "123456"
-
-
 def test_temp_mail_address_uses_configured_domain() -> None:
     cfg = config.load("missing.json")
     box = TempMail(cfg)
     assert box.address.endswith("@" + cfg["email_domain"])
-    assert box.epin.isdigit()
     assert len(box.epin) == 4
+    assert int(box.epin) >= cfg["mail"]["epin_low"]
+    assert int(box.epin) <= cfg["mail"]["epin_high"]
+
+
+def test_temp_mail_rejects_a_list_body(monkeypatch) -> None:
+    cfg = config.load("missing.json")
+    box = TempMail(cfg)
+
+    class Reply:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> list:
+            return []
+
+    class Client:
+        def __enter__(self) -> "Client":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get(self, url: str, params: dict) -> Reply:
+            return Reply()
+
+    monkeypatch.setattr(box, "_client", lambda: Client())
+    with pytest.raises(ValueError, match="not an object"):
+        box._list()

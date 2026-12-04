@@ -21,6 +21,9 @@ WARP stays in proxy mode on `socks5://127.0.0.1:40000`, so the farmer never
 changes the machine's routing. `warp-cli registration delete` plus
 `registration new` is the rotation.
 
+`config.py` holds every default; `config.json` only overrides what differs on
+this machine (the WARP binary, the batch count).
+
 ## run
 
 ```
@@ -49,9 +52,9 @@ free-route prompts and responses are kept and read by staff.
 python -m pytest -q
 python -m ruff check . && python -m ruff format --check .
 python -m lizard -w -Ecognitive -C 8 --CogC 10 -a 4 -T nloc=30 .
-python -m vulture . --min-confidence 60
+python -m vulture .          # paths, confidence and decorator skips in pyproject
 semgrep scan --config p/default --metrics=off --error .
-npx jscpd .
+npx jscpd .                  # thresholds in .jscpd.json
 ```
 
 ## files
@@ -62,5 +65,5 @@ npx jscpd .
 | `th.py` | signup, verify mail, confirm, free models, mint |
 | `mailboxes.py` | tempmail.plus inbox |
 | `warp.py` | WARP control, exit address, precheck gate |
-| `config.py` | defaults and config file loading |
-| `config.json` | site, counts, WARP path and proxy |
+| `config.py` | every default, validation, config merge |
+| `config.json` | operator overrides only - count, local WARP path |

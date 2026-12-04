@@ -6,7 +6,7 @@ Flow the site enforces, in order:
    session cookie land together, straight on the dashboard.
 2. ``POST /api/me/send-verification-email`` - but the button swallows its first
    press, so it takes press, reload, press.
-3. ``/verify-email?token=...`` - opens the API lock.
+3. ``/verify-email?token=...`` - opens the API lock, landing on the dashboard.
 4. ``POST /api/me/privacy`` - free models; the request carries the notice the
    user was shown, which is why the UI click is the stable path.
 5. ``POST /api/keys`` - 201 with the plaintext key.
@@ -15,6 +15,7 @@ Flow the site enforces, in order:
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import string
 from typing import Any
@@ -23,6 +24,8 @@ from playwright.async_api import Browser, BrowserContext, Page
 from playwright.async_api import Error as PlaywrightError
 
 import config as app_config
+
+LOG = logging.getLogger(__name__)
 
 STEALTH = """
 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
@@ -44,16 +47,6 @@ BLOCK_MARKERS = (
 
 CONFIRM_MARKERS = ("expired", "invalid", "already used")
 
-FREE_BUTTON_JS = """
-() => {
-  const b = Array.from(document.querySelectorAll('button'))
-    .find(e => /enable free models|turn on free/i.test(e.innerText.trim()));
-  if (!b) return false;
-  b.click();
-  return true;
-}
-"""
-
 VERIFY_BUTTON_JS = """
 () => {
   const b = Array.from(document.querySelectorAll('button'))
@@ -64,8 +57,22 @@ VERIFY_BUTTON_JS = """
 }
 """
 
+FREE_BUTTON_JS = """
+() => {
+  const b = Array.from(document.querySelectorAll('button'))
+    .find(e => /enable free models|turn on free/i.test(e.innerText.trim()));
+  if (!b) return false;
+  b.click();
+  return true;
+}
+"""
+
+PRIVACY_GET_JS = """
+async (path) => await (await fetch(path, {credentials: 'include'})).text()
+"""
+
 FREE_POST_JS = """
-async (notice) => await fetch('/api/me/privacy', {
+async ([path, notice]) => await fetch(path, {
   method: 'POST',
   headers: {'content-type': 'application/json'},
   credentials: 'include',
@@ -76,6 +83,25 @@ async (notice) => await fetch('/api/me/privacy', {
     path: '/dashboard',
   }),
 })
+"""
+
+KEY_POST_JS = """
+async ([path, label]) => {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({label}),
+    credentials: 'include',
+  });
+  return {status: r.status, body: await r.text()};
+}
+"""
+
+NOTICE_JS = """
+() => {
+  const el = document.querySelector('[role=dialog]');
+  return el ? el.innerText : '';
+}
 """
 
 
@@ -132,15 +158,17 @@ def parse_privacy(payload: str) -> dict[str, Any]:
     fallback = {"free_models_enabled": False}
     state = json_object(payload, fallback)
     if state is fallback:
-        return {**fallback, "raw": payload[:200]}
-    return state
+        return {**fallback, "raw": payload[:200], "readable": False}
+    return {**state, "readable": True}
 
 
 def parse_key_result(result: dict[str, Any]) -> dict[str, Any]:
     """Mint response mapped onto the fields the farm stores."""
     data = json_object(result.get("body") or "", {})
     plain = data.get("plaintext")
-    key = data.get("key") or {}
+    key = data.get("key")
+    if not isinstance(key, dict):
+        key = {}
     return {
         "ok": result.get("status") in (200, 201) and bool(plain),
         "status": result.get("status"),
@@ -158,9 +186,13 @@ class TokenHarbor:
         self.cfg = cfg
         self.selectors = cfg["selectors"]
         self.timeouts = cfg["timeouts"]
+        self.rounds = cfg["rounds"]
+        self.dashboard_path = cfg["dashboard_path"]
+        self.privacy_path = cfg["privacy_path"]
+        self.keys_post_path = cfg["keys_post_path"]
         self.signup_url = app_config.url(cfg, "signup_path")
         self.dashboard_url = app_config.url(cfg, "dashboard_path")
-        self.keys_url = app_config.url(cfg, "keys_path")
+        self.keys_url = app_config.url(cfg, "keys_page_path")
 
     async def new_context(
         self, browser: Browser, proxy_url: str | None
@@ -168,8 +200,8 @@ class TokenHarbor:
         """A context shaped like a normal desktop Chrome on a WARP exit."""
         ctx = await browser.new_context(
             user_agent=self.cfg["user_agent"],
-            locale="en-US",
-            viewport={"width": 1440, "height": 900},
+            locale=self.cfg["locale"],
+            viewport=self.cfg["viewport"],
             proxy={"server": proxy_url} if proxy_url else None,
         )
         await ctx.add_init_script(STEALTH)
@@ -180,6 +212,7 @@ class TokenHarbor:
         return float(self.timeouts[key]) * 1000
 
     async def _goto(self, page: Page, url: str) -> None:
+        """Navigate and wait only for the document, not for their JS."""
         await page.goto(
             url, wait_until="domcontentloaded", timeout=self._ms("page")
         )
@@ -190,9 +223,11 @@ class TokenHarbor:
         await page.wait_for_timeout(self._ms("settle"))
 
     async def _body_text(self, page: Page) -> str:
+        """Visible text; a dead page logs once and reads as empty."""
         try:
             return await page.inner_text("body")
-        except PlaywrightError:
+        except PlaywrightError as exc:
+            LOG.warning("page text unreadable: %s", type(exc).__name__)
             return ""
 
     async def signup(
@@ -210,18 +245,17 @@ class TokenHarbor:
         return await self._signup_outcome(page)
 
     async def _check_age(self, page: Page, selector: str) -> None:
+        """Tick the 18+ gate; some renders ship it already ticked."""
         try:
             await page.check(selector)
         except PlaywrightError:
-            # Some renders ship the checkbox already ticked; nothing to do.
             return
 
     async def _signup_outcome(self, page: Page) -> dict[str, Any]:
         """Read the form result: dashboard, a refusal, or a dead end."""
-        rounds = int(self.timeouts["signup_rounds"])
-        for _ in range(rounds):
-            await page.wait_for_timeout(500)
-            if "/dashboard" in page.url:
+        for _ in range(int(self.rounds["signup"])):
+            await page.wait_for_timeout(self._ms("poll"))
+            if self.dashboard_path in page.url:
                 return {"ok": True, "url": page.url}
             text = await self._body_text(page)
             reason = blocked_reason(text)
@@ -231,13 +265,11 @@ class TokenHarbor:
                 return {"ok": False, "reason": "needs-code", "url": page.url}
         return {"ok": False, "reason": "no-progress", "url": page.url}
 
-    async def request_verification_mail(
-        self, page: Page, rounds: int = 3
-    ) -> list[str]:
+    async def request_verification_mail(self, page: Page) -> list[str]:
         """Press Verify email, reload, press again; log each round."""
         log: list[str] = []
         await self._goto_settled(page, self.dashboard_url)
-        for rnd in range(1, rounds + 1):
+        for rnd in range(1, int(self.rounds["verify"]) + 1):
             pressed = await page.evaluate(VERIFY_BUTTON_JS)
             log.append(f"r{rnd}:{pressed}")
             if not pressed:
@@ -248,7 +280,7 @@ class TokenHarbor:
         return log
 
     async def confirm_email(self, page: Page, link: str) -> dict[str, Any]:
-        """Open the mailed link inside the logged-in context."""
+        """Open the mailed link; only a dashboard landing counts."""
         try:
             await self._goto(page, link)
             await page.wait_for_timeout(self._ms("verify_round"))
@@ -257,22 +289,20 @@ class TokenHarbor:
             return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
         if confirm_failed(text):
             return {"ok": False, "url": page.url, "reason": text[:120]}
+        if self.dashboard_path not in page.url:
+            return {"ok": False, "url": page.url, "reason": "not-confirmed"}
         return {"ok": True, "url": page.url, "reason": None}
 
     async def privacy(self, page: Page) -> dict[str, Any]:
-        """Current consent state, straight from the API."""
+        """Consent state from the API; unreadable answers say so."""
         try:
-            payload = await page.evaluate(
-                """async () => await (await fetch('/api/me/privacy',
-                     {credentials: 'include'})).text()"""
-            )
-        except PlaywrightError:
-            return {"free_models_enabled": False}
+            payload = await page.evaluate(PRIVACY_GET_JS, self.privacy_path)
+        except PlaywrightError as exc:
+            LOG.warning("privacy read failed: %s", type(exc).__name__)
+            return {"free_models_enabled": False, "readable": False}
         return parse_privacy(payload)
 
-    async def enable_free_models(
-        self, page: Page, rounds: int = 3
-    ) -> dict[str, Any]:
+    async def enable_free_models(self, page: Page) -> dict[str, Any]:
         """Click the dashboard consent button, then confirm it stuck."""
         state = await self.privacy(page)
         if state.get("free_models_enabled"):
@@ -283,7 +313,7 @@ class TokenHarbor:
             "state": state,
             "how": "no-attempt",
         }
-        for _ in range(rounds):
+        for _ in range(int(self.rounds["consent"])):
             result = await self._free_models_round(page)
             if result["ok"]:
                 return result
@@ -304,18 +334,13 @@ class TokenHarbor:
     async def _free_models_from_notice(self, page: Page) -> dict[str, Any]:
         """Fallback: post the notice text the modal is showing."""
         try:
-            notice = await page.evaluate(
-                """() => {
-                  const el = document.querySelector('[role=dialog]');
-                  return el ? el.innerText : '';
-                }"""
-            )
+            notice = await page.evaluate(NOTICE_JS)
         except PlaywrightError:
             notice = ""
         if not notice:
             return {"ok": False, "state": {}, "how": "no-button"}
         try:
-            await page.evaluate(FREE_POST_JS, notice)
+            await page.evaluate(FREE_POST_JS, [self.privacy_path, notice])
         except PlaywrightError:
             return {"ok": False, "state": {}, "how": "post-failed"}
         await page.wait_for_timeout(self._ms("click_wait"))
@@ -330,15 +355,6 @@ class TokenHarbor:
         """Mint a key through the endpoint the UI calls, from page context."""
         await self._goto_settled(page, self.keys_url)
         result = await page.evaluate(
-            """async (label) => {
-              const r = await fetch('/api/keys', {
-                method: 'POST',
-                headers: {'content-type': 'application/json'},
-                body: JSON.stringify({label}),
-                credentials: 'include',
-              });
-              return {status: r.status, body: await r.text()};
-            }""",
-            key_label,
+            KEY_POST_JS, [self.keys_post_path, key_label]
         )
         return parse_key_result(result)

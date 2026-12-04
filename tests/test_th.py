@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 import config
 import th
 
@@ -47,12 +49,15 @@ def test_confirm_failed_on_success_page() -> None:
 
 def test_parse_privacy_reads_flag() -> None:
     body = json.dumps({"free_models_enabled": True, "consent_version": 2})
-    assert th.parse_privacy(body)["free_models_enabled"] is True
+    state = th.parse_privacy(body)
+    assert state["free_models_enabled"] is True
+    assert state["readable"] is True
 
 
-def test_parse_privacy_survives_html_error_page() -> None:
+def test_parse_privacy_marks_html_as_unreadable() -> None:
     state = th.parse_privacy("<html>500</html>")
     assert state["free_models_enabled"] is False
+    assert state["readable"] is False
 
 
 def test_key_result_reads_plaintext() -> None:
@@ -63,6 +68,13 @@ def test_key_result_reads_plaintext() -> None:
     assert result["ok"] is True
     assert result["key"] == "thk_live_demo"
     assert result["last4"] == "wxyz"
+
+
+def test_key_result_survives_string_key_field() -> None:
+    body = json.dumps({"key": "thk_live_demo", "plaintext": "thk_live_demo"})
+    result = th.parse_key_result({"status": 201, "body": body})
+    assert result["ok"] is True
+    assert result["key_id"] is None
 
 
 def test_key_result_rejects_non_json() -> None:
@@ -88,7 +100,9 @@ class FakePage:
         if "querySelectorAll" in script:
             self.clicks += 1
             return True
-        flag = self.flags.pop(0) if self.flags else True
+        if not self.flags:
+            raise AssertionError("more consent reads than the test scripted")
+        flag = self.flags.pop(0)
         return json.dumps({"free_models_enabled": flag})
 
 
@@ -96,17 +110,73 @@ def _client() -> th.TokenHarbor:
     return th.TokenHarbor(config.load("missing.json"))
 
 
-def test_free_models_already_on_skips_the_click() -> None:
-    page = FakePage([True])
+@pytest.mark.parametrize(
+    ("flags", "ok", "how", "clicks"),
+    [
+        ([True], True, "already-on", 0),
+        ([False, True], True, "click:True", 1),
+        ([False, False, False, False], False, "click", 3),
+    ],
+)
+def test_free_models_consent(
+    flags: list[bool], ok: bool, how: str, clicks: int
+) -> None:
+    page = FakePage(flags)
     result = asyncio.run(_client().enable_free_models(page))
-    assert result["ok"] is True
-    assert result["how"] == "already-on"
-    assert page.clicks == 0
+    assert result["ok"] is ok
+    assert result["how"] == how
+    assert page.clicks == clicks
 
 
-def test_free_models_clicks_then_confirms() -> None:
-    page = FakePage([False, True])
-    result = asyncio.run(_client().enable_free_models(page))
+class FakeNavPage:
+    """Page that lands on a chosen URL and shows chosen text."""
+
+    def __init__(self, url: str, text: str) -> None:
+        self.url = ""
+        self.landing = url
+        self.text = text
+
+    async def goto(self, url: str, **_: object) -> None:
+        self.url = self.landing
+
+    async def wait_for_timeout(self, _millis: float) -> None:
+        return None
+
+    async def inner_text(self, _selector: str) -> str:
+        return self.text
+
+
+def test_confirm_email_accepts_a_dashboard_landing() -> None:
+    page = FakeNavPage("https://lab.test/dashboard", "Email verified")
+    result = asyncio.run(
+        _client().confirm_email(page, "https://lab.test/v?t=1")
+    )
     assert result["ok"] is True
-    assert result["how"] == "click:True"
-    assert page.clicks == 1
+
+
+def test_confirm_email_rejects_a_login_landing() -> None:
+    page = FakeNavPage("https://lab.test/login", "Please sign in")
+    result = asyncio.run(
+        _client().confirm_email(page, "https://lab.test/v?t=1")
+    )
+    assert result["ok"] is False
+    assert result["reason"] == "not-confirmed"
+
+
+def test_confirm_email_rejects_an_expired_token() -> None:
+    page = FakeNavPage("https://lab.test/verify", "This link has expired")
+    result = asyncio.run(
+        _client().confirm_email(page, "https://lab.test/v?t=1")
+    )
+    assert result["ok"] is False
+    assert result["reason"].startswith("This link has expired")
+
+
+def test_privacy_marks_an_unreadable_page() -> None:
+    class Dead:
+        async def evaluate(self, _script: str, *_args: object) -> object:
+            raise th.PlaywrightError("page closed")
+
+    state = asyncio.run(_client().privacy(Dead()))
+    assert state["free_models_enabled"] is False
+    assert state["readable"] is False

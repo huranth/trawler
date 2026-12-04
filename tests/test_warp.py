@@ -1,9 +1,13 @@
-"""WARP output parsing and precheck mapping."""
+"""WARP output parsing, precheck mapping, CLI errors, exit address checks."""
 
 from __future__ import annotations
 
+import subprocess
+from typing import Any
+
 import pytest
 
+import config
 import warp
 
 
@@ -33,3 +37,106 @@ def test_parse_status(output: str, expected: str) -> None:
 )
 def test_parse_precheck(payload: str, expected: bool) -> None:
     assert warp.parse_precheck(payload) == expected
+
+
+def _warp() -> warp.Warp:
+    return warp.Warp(config.load("missing.json"))
+
+
+class Done:
+    """Stand-in for a finished subprocess."""
+
+    def __init__(
+        self, stdout: str = "", stderr: str = "", code: int = 0
+    ) -> None:
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = code
+
+
+def _raise(exc: BaseException):
+    def fake(*_: Any, **__: Any) -> Done:
+        raise exc
+
+    return fake
+
+
+def test_cli_raises_when_the_binary_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        warp.subprocess, "run", _raise(FileNotFoundError("nope"))
+    )
+    with pytest.raises(warp.WarpError, match="not runnable"):
+        _warp().status()
+
+
+def test_cli_raises_when_the_daemon_hangs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hung = subprocess.TimeoutExpired(cmd="warp-cli", timeout=60)
+    monkeypatch.setattr(warp.subprocess, "run", _raise(hung))
+    with pytest.raises(warp.WarpError, match="timed out"):
+        _warp().status()
+
+
+def test_cli_keeps_a_tolerated_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        warp.subprocess,
+        "run",
+        lambda *_, **__: Done("nothing registered", code=1),
+    )
+    assert _warp().cli("registration", "delete") == "nothing registered"
+
+
+def test_cli_raises_on_a_fatal_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        warp.subprocess, "run", lambda *_, **__: Done("quota", code=3)
+    )
+    with pytest.raises(warp.WarpError, match="exited 3: quota"):
+        _warp().cli("registration", "new", must=True)
+
+
+class Reply:
+    """Minimal httpx reply carrying whatever body the test wants."""
+
+    def __init__(self, body: Any) -> None:
+        self.body = body
+
+    def json(self) -> Any:
+        return self.body
+
+
+class StubClient:
+    def __init__(self, body: Any) -> None:
+        self.body = body
+
+    def __enter__(self) -> "StubClient":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def get(self, _url: str) -> Reply:
+        return Reply(self.body)
+
+
+def _stub_client(monkeypatch: pytest.MonkeyPatch, body: Any) -> None:
+    def client(_self: warp.Warp, timeout: float | None = None) -> StubClient:
+        return StubClient(body)
+
+    monkeypatch.setattr(warp.Warp, "_client", client)
+
+
+def test_exit_ip_reads_the_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_client(monkeypatch, {"ip": "203.0.113.7"})
+    assert _warp().exit_ip() == "203.0.113.7"
+
+
+@pytest.mark.parametrize("body", [{}, {"ip": ""}, ["203.0.113.7"], "text"])
+def test_exit_ip_refuses_a_body_without_an_address(
+    monkeypatch: pytest.MonkeyPatch, body: Any
+) -> None:
+    _stub_client(monkeypatch, body)
+    with pytest.raises(warp.WarpError, match="no address"):
+        _warp().exit_ip()

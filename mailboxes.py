@@ -19,17 +19,21 @@ import httpx
 
 LOG = logging.getLogger(__name__)
 
-CODE_RE = re.compile(r"\b(\d{6})\b")
 LINK_RE = re.compile(r"""https?://[^\s"'<>)]+""", re.I)
 LINK_TAIL = ".,;:)\"'"
 POLL_ERRORS = (httpx.HTTPError, OSError, ValueError)
+
+LOCAL_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+LOCAL_SIZE = 12
 
 
 class Inbox:
     """Shared polling over a provider-specific ``messages`` call."""
 
     address: str = ""
-    _cached: list[dict[str, str]] = []
+
+    def __init__(self) -> None:
+        self._cached: list[dict[str, str]] = []
 
     async def messages(self) -> list[dict[str, str]]:
         """Newest-first mail as ``{id, subject, body}``; provider fills it."""
@@ -48,14 +52,6 @@ class Inbox:
                     found.append(link.rstrip(LINK_TAIL))
         return found
 
-    def code(self) -> str | None:
-        """First six-digit code found in the cached mail."""
-        for message in self._cached:
-            hit = CODE_RE.search(message["body"])
-            if hit:
-                return hit.group(1)
-        return None
-
     async def _poll(
         self, match: Callable[[], str | None], timeout: float, poll: float
     ) -> str | None:
@@ -65,12 +61,15 @@ class Inbox:
             try:
                 await self._refresh()
             except POLL_ERRORS as exc:
-                LOG.warning("inbox poll failed: %s", type(exc).__name__)
+                LOG.warning("inbox poll failed: %s", exc)
             else:
                 found = match()
                 if found is not None:
                     return found
-            await asyncio.sleep(poll)
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(poll, remaining))
         return None
 
     async def wait_for_link(
@@ -81,54 +80,60 @@ class Inbox:
             lambda: next(iter(self.links(needle)), None), timeout, poll
         )
 
-    async def wait_for_code(self, timeout: float, poll: float) -> str | None:
-        """Six-digit code if the site ever goes back to codes."""
-        return await self._poll(self.code, timeout, poll)
-
 
 class TempMail(Inbox):
     """tempmail.plus inbox; the domain that passes and actually receives."""
 
     def __init__(self, cfg: dict[str, Any]) -> None:
+        super().__init__()
         self.cfg = cfg
         self.mail = cfg["mail"]
         low, high = int(self.mail["epin_low"]), int(self.mail["epin_high"])
-        self.epin = str(secrets.randbelow(high - low) + low)
+        self.epin = str(secrets.randbelow(high - low + 1) + low)
         local = "th" + "".join(
-            secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789")
-            for _ in range(12)
+            secrets.choice(LOCAL_ALPHABET) for _ in range(LOCAL_SIZE)
         )
         self.address = f"{local}@{cfg['email_domain']}"
-        self._cached: list[dict[str, str]] = []
+        self._bodies: dict[str, str] = {}
 
     def _client(self) -> httpx.Client:
         """Mail API client; the machine's shell proxy would break it."""
         timeout = float(self.cfg["timeouts"]["page"])
         return httpx.Client(timeout=timeout, trust_env=False)
 
-    def _list(self) -> list[dict[str, Any]]:
+    def _json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
         with self._client() as client:
-            reply = client.get(
-                f"{self.mail['api']}/mails",
-                params={
-                    "email": self.address,
-                    "epin": self.epin,
-                    "limit": self.mail["list_limit"],
-                },
-            )
+            reply = client.get(url, params=params)
             reply.raise_for_status()
             data = reply.json()
-        return data.get("mail_list") or []
+        if not isinstance(data, dict):
+            raise ValueError("mail body is not an object")
+        return data
+
+    def _list(self) -> list[dict[str, Any]]:
+        data = self._json(
+            f"{self.mail['api']}/mails",
+            {
+                "email": self.address,
+                "epin": self.epin,
+                "limit": self.mail["list_limit"],
+            },
+        )
+        rows = data.get("mail_list") or []
+        if not isinstance(rows, list):
+            raise ValueError("mail_list is not a list")
+        return [row for row in rows if isinstance(row, dict)]
 
     def _read(self, mail_id: str) -> str:
-        with self._client() as client:
-            reply = client.get(
-                f"{self.mail['api']}/mails/{mail_id}",
-                params={"email": self.address, "epin": self.epin},
-            )
-            reply.raise_for_status()
-            data = reply.json()
-        return f"{data.get('body') or ''} {data.get('html') or ''}"
+        if mail_id in self._bodies:
+            return self._bodies[mail_id]
+        data = self._json(
+            f"{self.mail['api']}/mails/{mail_id}",
+            {"email": self.address, "epin": self.epin},
+        )
+        body = f"{data.get('body') or ''} {data.get('html') or ''}"
+        self._bodies[mail_id] = body
+        return body
 
     async def messages(self) -> list[dict[str, str]]:
         return await asyncio.to_thread(self._fetch)
@@ -136,11 +141,11 @@ class TempMail(Inbox):
     def _fetch(self) -> list[dict[str, str]]:
         return [
             {
-                "id": str(item.get("mail_id", "")),
-                "subject": str(item.get("subject", "")),
-                "body": self._read(str(item.get("mail_id", ""))),
+                "id": str(row.get("mail_id", "")),
+                "subject": str(row.get("subject", "")),
+                "body": self._read(str(row.get("mail_id", ""))),
             }
-            for item in self._list()
+            for row in self._list()
         ]
 
 

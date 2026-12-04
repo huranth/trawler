@@ -21,6 +21,8 @@ import httpx
 
 import config as app_config
 
+LOG_PREFIX = "    warp:"
+
 STATUS_RE = re.compile(r"Status update:\s*(\w+)")
 
 
@@ -51,35 +53,54 @@ class Warp:
     def __init__(self, cfg: dict[str, Any]) -> None:
         self.cfg = cfg
         self.warp = cfg["warp"]
-        self.timeouts = cfg["timeouts"]
         self.proxy = self.warp["proxy"]
         self.headers = {"User-Agent": cfg["user_agent"]}
 
-    def cli(self, *args: str, timeout: float = 60.0) -> str:
-        """Run one warp-cli command; WARP prints its answer to either stream."""
-        proc = subprocess.run(
-            [self.warp["cli"], "--accept-tos", *args],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        return f"{proc.stdout or ''}{proc.stderr or ''}".strip()
+    def cli(
+        self, *args: str, timeout: float | None = None, must: bool = False
+    ) -> str:
+        """Run one warp-cli command; WARP prints its answer to either stream.
+
+        ``must`` is for commands whose failure is fatal. It stays off for
+        ``registration delete``, which refuses when nothing is registered.
+        """
+        try:
+            proc = subprocess.run(
+                [self.warp["cli"], "--accept-tos", *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout or self.warp["timeout_cli"],
+                check=False,
+            )
+        except OSError as exc:
+            raise WarpError(f"{self.warp['cli']} not runnable: {exc}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise WarpError(f"warp-cli {' '.join(args)} timed out") from exc
+        out = f"{proc.stdout or ''}{proc.stderr or ''}".strip()
+        if must and proc.returncode:
+            command = " ".join(args)
+            raise WarpError(
+                f"warp-cli {command} exited {proc.returncode}: {out[:160]}"
+            )
+        return out
 
     def status(self) -> str:
+        """Daemon state as one lowercase word."""
         return parse_status(self.cli("status"))
 
     def connect(self) -> None:
+        """Ask the daemon to bring the tunnel up."""
         self.cli("connect")
 
     def disconnect(self) -> None:
+        """Ask the daemon to drop the tunnel before re-registering."""
         self.cli("disconnect")
 
     def _client(self, timeout: float | None = None) -> httpx.Client:
         """Client that always exits through WARP and ignores shell proxies."""
         return httpx.Client(
             proxy=self.proxy,
-            timeout=timeout or self.timeouts["warp_ip"],
+            timeout=timeout or self.warp["timeout_ip"],
             trust_env=False,
             headers=self.headers,
         )
@@ -91,7 +112,10 @@ class Warp:
                 body = client.get(self.warp["ip_service"]).json()
         except (httpx.HTTPError, ValueError) as exc:
             raise WarpError(f"proxy unreachable: {type(exc).__name__}") from exc
-        return str(body.get("ip", "")) if isinstance(body, dict) else ""
+        ip = body.get("ip") if isinstance(body, dict) else None
+        if not ip:
+            raise WarpError("exit address service gave no address")
+        return str(ip)
 
     def ensure(self) -> None:
         """Bring the daemon up and prove the proxy answers."""
@@ -99,7 +123,7 @@ class Warp:
             self.connect()
         for _ in range(int(self.warp["boot_attempts"])):
             try:
-                self.exit_ip(timeout=self.timeouts["warp_ip"] / 2)
+                self.exit_ip(timeout=self.warp["timeout_probe"])
                 return
             except WarpError:
                 time.sleep(self.warp["boot_poll"])
@@ -108,31 +132,41 @@ class Warp:
     def rotate(self) -> str:
         """Delete the registration, make a new one, return the new exit IP."""
         try:
-            previous = self.exit_ip(timeout=self.timeouts["precheck"])
+            previous = self.exit_ip(timeout=self.warp["timeout_precheck"])
         except WarpError:
             previous = ""
         self.disconnect()
         self.cli("registration", "delete")
-        self.cli("registration", "new", timeout=90.0)
+        self.cli(
+            "registration",
+            "new",
+            timeout=self.warp["timeout_register"],
+            must=True,
+        )
         self.connect()
         time.sleep(self.warp["rotate_settle"])
 
-        deadline = time.time() + self.timeouts["warp_rotate"]
+        deadline = time.time() + self.warp["timeout_rotate"]
         latest = ""
         while time.time() < deadline:
             try:
-                latest = self.exit_ip(timeout=self.timeouts["precheck"])
-                if latest and latest != previous:
-                    return latest
+                latest = self.exit_ip(timeout=self.warp["timeout_precheck"])
             except WarpError:
                 latest = latest or ""
+            else:
+                if latest and latest != previous:
+                    return latest
             time.sleep(self.warp["rotate_poll"])
-        raise WarpError(f"rotation gave no new exit (last={latest or 'none'})")
+        raise self._no_exit(latest)
+
+    @staticmethod
+    def _no_exit(latest: str) -> WarpError:
+        return WarpError(f"rotation gave no new exit (last={latest or 'none'})")
 
     def needs_captcha(self) -> bool:
         """Ask the site's precheck about this exit."""
         try:
-            with self._client(timeout=self.timeouts["precheck"]) as client:
+            with self._client(timeout=self.warp["timeout_precheck"]) as client:
                 reply = client.get(app_config.url(self.cfg, "precheck_path"))
         except httpx.HTTPError as exc:
             raise WarpError(f"precheck failed: {type(exc).__name__}") from exc
@@ -146,10 +180,8 @@ class Warp:
             try:
                 if not self.needs_captcha():
                     return self.exit_ip()
-            except WarpError:
-                pass
+            except WarpError as exc:
+                print(f"{LOG_PREFIX} precheck {attempt}: {exc}", flush=True)
             latest = self.rotate()
-            print(f"    warp: rotated ({attempt}) -> {latest}", flush=True)
-        raise WarpError(
-            f"no clean exit after retries (last={latest or 'none'})"
-        )
+            print(f"{LOG_PREFIX} rotated ({attempt}) -> {latest}", flush=True)
+        raise self._no_exit(latest)
