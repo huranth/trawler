@@ -143,7 +143,10 @@ class Warp:
         )
         self.connect()
         time.sleep(self.warp["rotate_settle"])
+        return self._await_new_exit(previous)
 
+    def _await_new_exit(self, previous: str) -> str:
+        """Poll until the exit differs from ``previous`` or the clock drains."""
         deadline = time.time() + self.warp["timeout_rotate"]
         latest = ""
         while time.time() < deadline:
@@ -155,12 +158,7 @@ class Warp:
                 if latest and latest != previous:
                     return latest
             time.sleep(self.warp["rotate_poll"])
-        raise self._no_exit(latest)
-
-    @staticmethod
-    def _no_exit(latest: str) -> WarpError:
-        """The failure every rotation loop ends with."""
-        return WarpError(f"rotation gave no new exit (last={latest or 'none'})")
+        raise WarpError(f"rotation gave no new exit (last={latest or 'none'})")
 
     def needs_captcha(self) -> bool:
         """Ask the site's precheck about this exit."""
@@ -186,4 +184,6 @@ class Warp:
                 break
             latest = self.rotate()
             print(f"{LOG_PREFIX} rotated ({attempt}) -> {latest}", flush=True)
-        raise self._no_exit(latest)
+        raise WarpError(
+            f"{attempts} exits all wanted a captcha (last={latest or 'none'})"
+        )

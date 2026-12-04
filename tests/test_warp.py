@@ -212,6 +212,6 @@ def test_clean_does_not_rotate_after_the_last_precheck(
         return "203.0.113.8"
 
     monkeypatch.setattr(warp.Warp, "rotate", rotate)
-    with pytest.raises(warp.WarpError, match="no new exit"):
+    with pytest.raises(warp.WarpError, match="wanted a captcha"):
         unit.clean()
     assert len(rotations) == 1

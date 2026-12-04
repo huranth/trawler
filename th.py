@@ -152,15 +152,13 @@ def confirm_failed(text: str) -> bool:
     return first_marker(text, CONFIRM_MARKERS) is not None
 
 
-def json_object(
-    payload: str, default: dict[str, Any] | None = None
-) -> dict[str, Any] | None:
-    """Parse a body that should be a JSON object; ``default`` when it isn't."""
+def json_object(payload: str) -> dict[str, Any] | None:
+    """Parse a body that should be a JSON object; ``None`` when it isn't."""
     try:
         data = json.loads(payload)
     except json.JSONDecodeError:
-        return default
-    return data if isinstance(data, dict) else default
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def parse_privacy(payload: str) -> dict[str, Any]:
@@ -238,11 +236,11 @@ class TokenHarbor:
         await page.wait_for_timeout(self._ms("settle"))
 
     async def _body_text(self, page: Page) -> str:
-        """Visible text; a dead page logs once and reads as empty."""
+        """Visible text; a dead page logs the failure and reads as empty."""
         try:
             return await page.inner_text("body")
         except PlaywrightError as exc:
-            LOG.warning("page text unreadable: %s", type(exc).__name__)
+            LOG.debug("page text unreadable: %s", type(exc).__name__)
             return ""
 
     async def signup(
@@ -267,18 +265,34 @@ class TokenHarbor:
             # Already ticked is fine; anything else surfaces as no-progress.
             LOG.info("age gate not clicked: %s", type(exc).__name__)
 
+    async def _page_verdict(self, page: Page) -> str | None:
+        """Why the signup page is not the dashboard; ``None`` means wait."""
+        text = await self._body_text(page)
+        if not text:
+            return "page-unreadable"
+        reason = blocked_reason(text)
+        if reason:
+            return reason
+        return "needs-code" if "confirm your email" in text.lower() else None
+
     async def _signup_outcome(self, page: Page) -> dict[str, Any]:
         """Read the form result: dashboard, a refusal, or a dead end."""
+        blanks = 0
         for _ in range(int(self.rounds["signup"])):
             await page.wait_for_timeout(self._ms("poll"))
             if self.dashboard_path in page.url:
                 return {"ok": True, "url": page.url}
-            text = await self._body_text(page)
-            reason = blocked_reason(text)
-            if reason:
+            reason = await self._page_verdict(page)
+            if reason != "page-unreadable":
+                blanks = 0
+                if reason:
+                    return {"ok": False, "reason": reason, "url": page.url}
+                continue
+            # A page that reads empty this often has closed under us; waiting
+            # out the whole budget would just hide the real reason.
+            blanks += 1
+            if blanks >= int(self.rounds["unreadable"]):
                 return {"ok": False, "reason": reason, "url": page.url}
-            if "confirm your email" in text.lower():
-                return {"ok": False, "reason": "needs-code", "url": page.url}
         return {"ok": False, "reason": "no-progress", "url": page.url}
 
     async def request_verification_mail(self, page: Page) -> list[bool]:

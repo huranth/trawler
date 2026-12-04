@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,13 @@ def test_shorthand_sets_count() -> None:
     assert StubFarm.seen["count"] == 100
 
 
+def _written(tmp_path: Path, body: dict) -> str:
+    """A config file holding ``body``, ready to hand to ``--config``."""
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(body))
+    return str(path)
+
+
 def test_explicit_count_is_used() -> None:
     farm.main(["--count", "7"])
     assert StubFarm.seen["count"] == 7
@@ -43,22 +51,23 @@ def test_two_count_flags_are_refused() -> None:
 
 
 def test_config_count_is_the_fallback(tmp_path: Path) -> None:
-    cfg = tmp_path / "config.json"
-    cfg.write_text('{"count": 4}')
-    farm.main(["--config", str(cfg)])
+    farm.main(["--config", _written(tmp_path, {"count": 4})])
     assert StubFarm.seen["count"] == 4
 
 
-def test_bad_retries_in_config_exits_two(tmp_path: Path) -> None:
-    cfg = tmp_path / "config.json"
-    cfg.write_text('{"retries": 0}')
-    assert farm.main(["--config", str(cfg)]) == 2
+@pytest.mark.parametrize(
+    "body",
+    [{"retries": 0}, {"timeouts": {"page": "soon"}}],
+)
+def test_a_config_number_that_cannot_drive_a_run_exits_two(
+    body: dict, tmp_path: Path
+) -> None:
+    assert farm.main(["--config", _written(tmp_path, body)]) == 2
 
 
-def test_bad_timeout_in_config_exits_two(tmp_path: Path) -> None:
-    cfg = tmp_path / "config.json"
-    cfg.write_text('{"timeouts": {"page": "soon"}}')
-    assert farm.main(["--config", str(cfg)]) == 2
+def test_config_headless_survives_without_a_flag(tmp_path: Path) -> None:
+    farm.main(["--config", _written(tmp_path, {"headless": False})])
+    assert StubFarm.seen["headless"] is False
 
 
 def test_headed_flips_headless() -> None:

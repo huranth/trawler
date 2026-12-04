@@ -62,7 +62,7 @@ DEFAULTS: dict[str, Any] = {
         "poll": 0.5,
         "retry_backoff": 3.0,
     },
-    "rounds": {"signup": 60, "verify": 3, "consent": 3},
+    "rounds": {"signup": 60, "verify": 3, "consent": 3, "unreadable": 3},
     "warp": {
         "cli": "warp-cli",
         "proxy": "socks5://127.0.0.1:40000",

@@ -123,20 +123,27 @@ def test_mint_stops_when_consent_never_sticks(tmp_path: Path) -> None:
     assert rec["reason"] == "free-models-no-effect"
 
 
-def test_mint_records_a_dead_key(tmp_path: Path) -> None:
+def _mint_with(tmp_path: Path, verdict: dict) -> dict:
+    """Run ``_mint`` past a canned validation answer; hand back the record."""
     runner = _farm(tmp_path)
     runner.client = StubSite(
         {"ok": True, "state": {}, "how": "click:True"},
         {"ok": True, "key": "thk_live_x", "last4": "wxyz", "key_id": "k1"},
     )
 
-    async def dead(_key: str) -> dict:
-        return {"live": False, "status": 401}
+    async def canned(_key: str) -> dict:
+        return dict(verdict)
 
-    runner.validate = dead
+    runner.validate = canned
     rec: dict = {"label": "lab-1"}
     asyncio.run(runner._mint(None, rec))
+    return rec
+
+
+def test_mint_records_a_dead_key(tmp_path: Path) -> None:
+    rec = _mint_with(tmp_path, {"live": False, "status": 401})
     assert rec["live"] is False
+    assert rec["reason"] == "key-dead-on-arrival"
     assert rec["reason"] == "key-dead-on-arrival"
 
 
@@ -154,10 +161,15 @@ def test_attempt_records_a_warp_failure_without_crashing(
     assert rec["email"].endswith("@" + runner.cfg["email_domain"])
 
 
-def test_retries_a_dead_key_until_it_lives(tmp_path: Path) -> None:
+def test_retries_a_failed_attempt_until_one_lands(tmp_path: Path) -> None:
     runner = _farm(tmp_path)
     answers = [
-        {"key": "thk_live_a", "live": False, "reason": "key-dead-on-arrival"},
+        {
+            "email": "first@lab.test",
+            "password": "pw-1",
+            "epin": "1234",
+            "reason": "no-confirmation-mail",
+        },
         {"key": "thk_live_b", "live": True},
     ]
 
@@ -170,24 +182,44 @@ def test_retries_a_dead_key_until_it_lives(tmp_path: Path) -> None:
     assert rec["live"] is True
     assert rec["attempt"] == 2
     assert rec["earlier"] == [
-        {"key": "thk_live_a", "reason": "key-dead-on-arrival"}
+        {
+            "email": "first@lab.test",
+            "password": "pw-1",
+            "epin": "1234",
+            "reason": "no-confirmation-mail",
+        }
     ]
 
 
-def test_retries_stop_at_the_budget(tmp_path: Path) -> None:
+def _retry_run(tmp_path: Path, answer: dict) -> tuple[int, dict]:
+    """Retry one account that always answers the same, counting attempts."""
     runner = _farm(tmp_path)
     calls = 0
 
     async def attempt(_browser: object, _idx: int) -> dict:
         nonlocal calls
         calls += 1
-        return {"key": "thk_live_a", "live": False, "reason": "dead"}
+        return dict(answer)
 
     runner.attempt = attempt
     runner.cfg["timeouts"]["retry_backoff"] = 0.0
     rec = asyncio.run(runner._with_retries(None, 0, 3))
+    return calls, rec
+
+
+def test_a_minted_key_stops_the_retries(tmp_path: Path) -> None:
+    calls, rec = _retry_run(
+        tmp_path, {"key": "thk_live_a", "live": False, "reason": "unverified"}
+    )
+    assert calls == 1
+    assert rec["key"] == "thk_live_a"
+    assert "earlier" not in rec
+
+
+def test_retries_stop_at_the_budget(tmp_path: Path) -> None:
+    calls, rec = _retry_run(tmp_path, {"reason": "no-confirmation-mail"})
     assert calls == 3
-    assert rec["live"] is False
+    assert rec["reason"] == "no-confirmation-mail"
     assert len(rec["earlier"]) == 2
 
 
@@ -216,14 +248,15 @@ def test_validate_leaves_through_the_warp_proxy(
     assert seen["trust_env"] is False
 
 
-def test_validate_rejects_a_models_body_that_is_not_a_list(
+def test_validate_keeps_a_key_whose_body_shape_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _farm(tmp_path)
     _models(monkeypatch, {"data": {}})
     result = asyncio.run(runner.validate("thk_live_x"))
-    assert result["live"] is False
-    assert result["reason"] == "bad-models-body"
+    assert result["live"] is True
+    assert result["status"] == 200
+    assert result["models"] == 0
 
 
 def test_validate_counts_free_tiers(
@@ -244,6 +277,12 @@ def test_validate_counts_free_tiers(
     result = asyncio.run(runner.validate("thk_live_x"))
     assert result["models"] == 3
     assert result["free_models"] == 2
+
+
+def test_mint_marks_a_key_it_could_not_check(tmp_path: Path) -> None:
+    rec = _mint_with(tmp_path, {"live": False, "reason": "ConnectError"})
+    assert rec["reason"] == "key-unverified"
+    assert rec["key"] == "thk_live_x"
 
 
 class StubBox:

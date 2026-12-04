@@ -172,6 +172,20 @@ def test_confirm_email_rejects_an_expired_token() -> None:
     assert result["reason"].startswith("This link has expired")
 
 
+def test_signup_outcome_stops_when_the_page_never_reads() -> None:
+    class Blank:
+        url = "https://lab.test/login"
+
+        async def wait_for_timeout(self, _millis: float) -> None:
+            return None
+
+        async def inner_text(self, _selector: str) -> str:
+            raise th.PlaywrightError("target closed")
+
+    result = asyncio.run(_client()._signup_outcome(Blank()))
+    assert result["reason"] == "page-unreadable"
+
+
 def test_parse_privacy_rejects_a_json_array() -> None:
     state = th.parse_privacy("[]")
     assert state["readable"] is False

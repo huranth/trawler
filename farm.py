@@ -79,8 +79,13 @@ def is_free(model: dict[str, Any]) -> bool:
 
 
 def compact(rec: dict[str, Any]) -> dict[str, Any]:
-    """What the ledger keeps of an attempt a retry replaced: key and reason."""
-    fields = ("email", "key", "last4", "reason")
+    """What the ledger keeps of an attempt a retry replaced.
+
+    The account exists on the site even though the attempt failed, so its
+    password and epin stay beside the address: without them it cannot be
+    opened again.
+    """
+    fields = ("email", "password", "epin", "reason")
     return {name: rec[name] for name in fields if rec.get(name)}
 
 
@@ -138,9 +143,7 @@ class Farm:
                 payload = reply.json()
         except (httpx.HTTPError, ValueError) as exc:
             return {"live": False, "reason": type(exc).__name__}
-        rows = models_from(payload)
-        if rows is None:
-            return {"live": False, "reason": "bad-models-body"}
+        rows = models_from(payload) or []
         return {
             "live": True,
             "status": 200,
@@ -271,8 +274,13 @@ class Farm:
             return
 
         rec.update(await self.validate(rec["key"]))
-        if not rec.get("live"):
-            rec["reason"] = "key-dead-on-arrival"
+        if rec.get("live"):
+            return
+        # No status means the check never reached the API: the key is
+        # unproven, not refused, and the record has to say which.
+        rec["reason"] = (
+            "key-dead-on-arrival" if "status" in rec else "key-unverified"
+        )
 
     def record(self, rec: dict[str, Any]) -> None:
         """Append to the ledger, then to the keys file when it earned it."""
@@ -320,10 +328,12 @@ class Farm:
     async def _with_retries(
         self, browser: Any, idx: int, retries: int
     ) -> dict[str, Any]:
-        """Retry an account until the key is live or the budget runs out.
+        """Retry an account until a key comes back or the budget runs out.
 
-        A retried-away attempt may already have minted a key the site counts,
-        so its key and reason ride along in ``earlier`` instead of vanishing.
+        A mint stops the loop even when the check could not confirm it: the
+        account already carries a key the site counts, and spending another
+        account on a network blip loses both. The failed attempt rides along in
+        ``earlier`` with the credentials that still open it.
         """
         earlier: list[dict[str, Any]] = []
         rec: dict[str, Any] = {}
@@ -332,7 +342,7 @@ class Farm:
             rec["attempt"] = attempt
             if earlier:
                 rec["earlier"] = earlier
-            if rec.get("live") is True or attempt == retries:
+            if rec.get("key") or attempt == retries:
                 return rec
             earlier.append(compact(rec))
             LOG.info(
@@ -363,6 +373,9 @@ def build_parser() -> argparse.ArgumentParser:
     screen = parser.add_mutually_exclusive_group()
     screen.add_argument("--headed", dest="headless", action="store_false")
     screen.add_argument("--headless", dest="headless", action="store_true")
+    # Without this, the first action's default (True) always wins and the
+    # config file never gets a say in headless.
+    screen.set_defaults(headless=None)
     parser.add_argument(
         "--keep-warp",
         action="store_true",
