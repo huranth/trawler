@@ -1,7 +1,7 @@
 """Receiving mailboxes.
 
 tokenharbor delivers to ``@mailto.plus`` (tempmail.plus) and rejects the usual
-disposable domains at signup. That inbox is API-only: list, read, done — no
+disposable domains at signup. That inbox is API-only: list, read, done - no
 account, no IMAP. An address and its epin are enough to read it, so both go
 into the ledger with each account.
 """

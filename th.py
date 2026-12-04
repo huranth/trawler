@@ -2,14 +2,14 @@
 
 Flow the site enforces, in order:
 
-1. ``/login?mode=signup`` — a Next.js server-action form; the account and the
+1. ``/login?mode=signup`` - a Next.js server-action form; the account and the
    session cookie land together, straight on the dashboard.
-2. ``POST /api/me/send-verification-email`` — but the button swallows its first
+2. ``POST /api/me/send-verification-email`` - but the button swallows its first
    press, so it takes press, reload, press.
-3. ``/verify-email?token=...`` — opens the API lock.
-4. ``POST /api/me/privacy`` — free models; the request carries the notice the
+3. ``/verify-email?token=...`` - opens the API lock.
+4. ``POST /api/me/privacy`` - free models; the request carries the notice the
    user was shown, which is why the UI click is the stable path.
-5. ``POST /api/keys`` — 201 with the plaintext key.
+5. ``POST /api/keys`` - 201 with the plaintext key.
 """
 
 from __future__ import annotations

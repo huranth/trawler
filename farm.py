@@ -266,7 +266,7 @@ class Farm:
         print(f"\nkeys: {self.keys}/{count} -> {self.keys_file}")
         print(f"time: {spent / 60:.1f} min ({rate:.1f} acct/min)")
         if self.misses:
-            print(f"misses: {self.misses} — reasons in {self.ledger}")
+            print(f"misses: {self.misses} - reasons in {self.ledger}")
 
 
 def build_parser() -> argparse.ArgumentParser:

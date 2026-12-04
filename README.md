@@ -35,10 +35,10 @@ long run spends the difference on retries.
 
 ## output
 
-- `accounts/keys.txt` — validated `thk_live_` keys, one per line
-- `accounts/ledger.jsonl` — full record per account: address, password, epin,
+- `accounts/keys.txt` - validated `thk_live_` keys, one per line
+- `accounts/ledger.jsonl` - full record per account: address, password, epin,
   exit address, confirm and free-model state, key, model counts, failure reason
-- `accounts/<mailbox>.state.json` — browser session for that account
+- `accounts/<mailbox>.state.json` - browser session for that account
 
 Free models run on the consent the farmer accepts, and that consent says
 free-route prompts and responses are kept and read by staff.
