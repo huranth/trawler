@@ -275,13 +275,14 @@ def test_activate_records_a_missing_confirmation_mail(tmp_path: Path) -> None:
 
 def test_activate_records_a_refused_confirmation(tmp_path: Path) -> None:
     runner = _farm(tmp_path)
-    runner.client = StubFlow(
-        {"ok": True}, {"ok": False, "reason": "not-confirmed"}
-    )
+    site = StubFlow({"ok": True}, {"ok": False, "reason": "not-confirmed"})
+    runner.client = site
     rec: dict = {"email": "lab@mail.test", "password": "x"}
-    asyncio.run(runner._activate(None, rec, StubBox("https://lab.test/v?t=1")))
+    link = "https://lab.test/v?t=1"
+    asyncio.run(runner._activate(None, rec, StubBox(link)))
     assert rec["confirmed"] is False
     assert rec["reason"] == "confirm:not-confirmed"
+    assert site.confirmed_with == link
 
 
 def test_save_state_keeps_the_run_alive_when_disk_refuses(
