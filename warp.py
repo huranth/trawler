@@ -159,6 +159,7 @@ class Warp:
 
     @staticmethod
     def _no_exit(latest: str) -> WarpError:
+        """The failure every rotation loop ends with."""
         return WarpError(f"rotation gave no new exit (last={latest or 'none'})")
 
     def needs_captcha(self) -> bool:

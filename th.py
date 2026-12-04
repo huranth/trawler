@@ -252,17 +252,17 @@ class TokenHarbor:
         sel = self.selectors
         await self._goto(page, self.signup_url)
         await page.wait_for_selector(sel["email"], timeout=self._ms("element"))
-        await page.fill(sel["email"], address)
-        await page.fill(sel["password"], secret)
+        await page.fill(sel["email"], address, timeout=self._ms("element"))
+        await page.fill(sel["password"], secret, timeout=self._ms("element"))
         if sel.get("age_checkbox"):
             await self._check_age(page, sel["age_checkbox"])
-        await page.click(sel["submit"])
+        await page.click(sel["submit"], timeout=self._ms("element"))
         return await self._signup_outcome(page)
 
     async def _check_age(self, page: Page, selector: str) -> None:
         """Tick the 18+ gate; some renders ship it already ticked."""
         try:
-            await page.check(selector)
+            await page.check(selector, timeout=self._ms("element"))
         except PlaywrightError as exc:
             # Already ticked is fine; anything else surfaces as no-progress.
             LOG.info("age gate not clicked: %s", type(exc).__name__)
@@ -291,7 +291,9 @@ class TokenHarbor:
             if not pressed:
                 break
             await page.wait_for_timeout(self._ms("verify_round"))
-            await page.reload(wait_until="domcontentloaded")
+            await page.reload(
+                wait_until="domcontentloaded", timeout=self._ms("page")
+            )
             await page.wait_for_timeout(self._ms("settle"))
         return presses
 

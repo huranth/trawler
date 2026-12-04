@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,11 @@ DEFAULTS: dict[str, Any] = {
         "--disable-dev-shm-usage",
     ],
     "password": {"length": 16, "suffix": "!7a"},
+    "paths": {
+        "ledger": "ledger.jsonl",
+        "keys": "keys.txt",
+        "state_suffix": ".state.json",
+    },
     "selectors": {
         "email": "input[name=email]",
         "password": "input[name=password]",
@@ -76,6 +82,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "mail": {
         "api": "https://tempmail.plus/api",
+        "mails_path": "/mails",
         "list_limit": 20,
         "read_limit": 3,
         "local_prefix": "th",
@@ -121,7 +128,7 @@ def load(path: str | Path = CONFIG_FILE) -> dict[str, Any]:
     """Read ``path`` over the defaults. Missing file means defaults only."""
     file = Path(path)
     if not file.exists():
-        return merge(DEFAULTS, {})
+        return validate(merge(DEFAULTS, {}))
     try:
         raw = json.loads(file.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -130,7 +137,7 @@ def load(path: str | Path = CONFIG_FILE) -> dict[str, Any]:
         raise ConfigError(f"{file}: unreadable ({exc})") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"{file}: top level must be an object")
-    return merge(DEFAULTS, raw)
+    return validate(merge(DEFAULTS, raw))
 
 
 def positive(value: Any, name: str) -> int:
@@ -138,6 +145,50 @@ def positive(value: Any, name: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ConfigError(f"{name} must be a positive integer, got {value!r}")
     return value
+
+
+def numbers(
+    cfg: dict[str, Any], prefix: str = ""
+) -> Iterator[tuple[str, int | float]]:
+    """Every numeric leaf under its dotted name, so one walk checks them all."""
+    for key, value in cfg.items():
+        name = f"{prefix}{key}"
+        if isinstance(value, dict):
+            yield from numbers(value, f"{name}.")
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            yield name, value
+
+
+def pick(cfg: dict[str, Any], name: str) -> Any:
+    """Value at a dotted name; a missing key is a config error, not a crash."""
+    node: Any = cfg
+    for part in name.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise ConfigError(f"{name} is missing")
+        node = node[part]
+    return node
+
+
+def validate(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Refuse a config whose numbers cannot drive a run.
+
+    The walk follows ``DEFAULTS``: an int default has to arrive as a positive
+    int, a float default as a positive number. A new default is checked
+    without a second list to keep in step.
+    """
+    for name, want in numbers(DEFAULTS):
+        value = pick(cfg, name)
+        if isinstance(want, int):
+            positive(value, name)
+        elif (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or value <= 0
+        ):
+            raise ConfigError(
+                f"{name} must be a positive number, got {value!r}"
+            )
+    return cfg
 
 
 def url(cfg: dict[str, Any], path_key: str) -> str:

@@ -109,8 +109,8 @@ class Farm:
         self.cfg = cfg
         self.out = Path(cfg["out_dir"])
         self.out.mkdir(parents=True, exist_ok=True)
-        self.ledger = self.out / "ledger.jsonl"
-        self.keys_file = self.out / "keys.txt"
+        self.ledger = self.out / cfg["paths"]["ledger"]
+        self.keys_file = self.out / cfg["paths"]["keys"]
         self.client = th.TokenHarbor(cfg)
         self.warp = warp.Warp(cfg)
         self.rotate_each = bool(cfg["warp"]["rotate_each"])
@@ -210,7 +210,9 @@ class Farm:
         """Keep the browser session for an account that produced a key."""
         if not rec.get("key"):
             return
-        path = self.out / f"{box.address.replace('@', '_at_')}.state.json"
+        suffix = self.cfg["paths"]["state_suffix"]
+        local = box.address.replace("@", "_at_")
+        path = self.out / f"{local}{suffix}"
         try:
             await ctx.storage_state(path=str(path))
         except (PlaywrightError, OSError) as exc:

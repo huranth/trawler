@@ -55,6 +55,7 @@ free-route prompts and responses are kept and read by staff.
 ```
 python -m pytest -q
 python -m ruff check . && python -m ruff format --check .
+mypy                         # strict, shipped modules, config in pyproject
 python -m lizard -w -Ecognitive -C 8 --CogC 10 -a 4 -T nloc=30 .
 python -m vulture .          # paths, confidence and decorator skips in pyproject
 semgrep scan --config p/default --metrics=off --error .
@@ -70,4 +71,4 @@ npx jscpd .                  # thresholds in .jscpd.json
 | `mailboxes.py` | tempmail.plus inbox |
 | `warp.py` | WARP control, exit address, precheck gate |
 | `config.py` | every default, validation, config merge |
-| `config.json` | operator overrides only - count, local WARP path |
+| `config.json` | operator overrides only - local WARP path |

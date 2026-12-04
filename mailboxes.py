@@ -46,6 +46,7 @@ class Inbox:
         raise NotImplementedError
 
     async def _refresh(self) -> None:
+        """Replace the cache; a provider error leaves the last good list."""
         self._cached = await self.messages()
 
     def links(self, needle: str) -> list[str]:
@@ -108,6 +109,7 @@ class TempMail(Inbox):
         return httpx.Client(timeout=timeout, trust_env=False)
 
     def _json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
+        """One mail API call, with the object-shape check at the edge."""
         with self._client() as client:
             reply = client.get(url, params=params)
             reply.raise_for_status()
@@ -117,8 +119,9 @@ class TempMail(Inbox):
         return data
 
     def _list(self) -> list[dict[str, Any]]:
+        """The newest mails as rows, whatever junk the list carries dropped."""
         data = self._json(
-            f"{self.mail['api']}/mails",
+            f"{self.mail['api']}{self.mail['mails_path']}",
             {
                 "email": self.address,
                 "epin": self.epin,
@@ -131,10 +134,11 @@ class TempMail(Inbox):
         return [row for row in rows if isinstance(row, dict)]
 
     def _read(self, mail_id: str) -> str:
+        """Body and HTML of one mail, fetched once and kept."""
         if mail_id in self._bodies:
             return self._bodies[mail_id]
         data = self._json(
-            f"{self.mail['api']}/mails/{mail_id}",
+            f"{self.mail['api']}{self.mail['mails_path']}/{mail_id}",
             {"email": self.address, "epin": self.epin},
         )
         body = f"{data.get('body') or ''} {data.get('html') or ''}"
