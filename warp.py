@@ -11,7 +11,6 @@ exit needs a captcha. One request, no browser, no signup spent.
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import time
@@ -20,6 +19,7 @@ from typing import Any
 import httpx
 
 import config as app_config
+import th
 
 LOG_PREFIX = "    warp:"
 
@@ -27,7 +27,6 @@ STATUS_RE = re.compile(r"Status update:\s*(\w+)")
 
 # CLI output quoted into an error; the front of a warp-cli complaint is the
 # useful part, the rest is repeated OS noise.
-OUTPUT_CHARS = 160
 
 
 class WarpError(RuntimeError):
@@ -42,13 +41,7 @@ def parse_status(output: str) -> str:
 
 def parse_precheck(payload: str) -> bool:
     """Map the precheck body to 'needs captcha'. Unreadable means yes."""
-    try:
-        data = json.loads(payload)
-    except json.JSONDecodeError:
-        return True
-    if not isinstance(data, dict):
-        return True
-    return bool(data.get("needCaptcha", True))
+    return bool((th.json_object(payload) or {}).get("needCaptcha", True))
 
 
 class Warp:
@@ -83,7 +76,7 @@ class Warp:
         out = f"{proc.stdout or ''}{proc.stderr or ''}".strip()
         if must and proc.returncode:
             command = " ".join(args)
-            said = out[:OUTPUT_CHARS]
+            said = out[: app_config.ERROR_CHARS]
             raise WarpError(
                 f"warp-cli {command} exited {proc.returncode}: {said}"
             )

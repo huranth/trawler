@@ -27,16 +27,20 @@ import config as app_config
 
 LOG = logging.getLogger(__name__)
 
-RAW_CHARS = 200
-BODY_CHARS = 400
-REASON_CHARS = 120
-
 STEALTH = """
 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+Object.defineProperty(navigator, 'languages', {get: () => %s});
 Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
 window.chrome = window.chrome || {runtime: {}};
 """
+
+
+def stealth_script(locale: str) -> str:
+    """Init script hiding the automation flags, in the configured language."""
+    base = locale.split("-")[0]
+    languages = [json.dumps(locale), json.dumps(base)]
+    return STEALTH % f"[{', '.join(languages)}]"
+
 
 BLOCK_MARKERS = (
     "throwaway",
@@ -76,7 +80,7 @@ async (path) => await (await fetch(path, {credentials: 'include'})).text()
 """
 
 FREE_POST_JS = """
-async ([path, notice]) => await fetch(path, {
+async ([path, notice, screen]) => await fetch(path, {
   method: 'POST',
   headers: {'content-type': 'application/json'},
   credentials: 'include',
@@ -84,7 +88,7 @@ async ([path, notice]) => await fetch(path, {
     free_models_enabled: true,
     shown_text: notice,
     screen: 'consent_modal',
-    path: '/dashboard',
+    path: screen,
   }),
 })
 """
@@ -148,8 +152,10 @@ def confirm_failed(text: str) -> bool:
     return first_marker(text, CONFIRM_MARKERS) is not None
 
 
-def json_object(payload: str, default: dict[str, Any]) -> dict[str, Any]:
-    """Parse a body that should be a JSON object, else ``default``."""
+def json_object(
+    payload: str, default: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Parse a body that should be a JSON object; ``default`` when it isn't."""
     try:
         data = json.loads(payload)
     except json.JSONDecodeError:
@@ -159,16 +165,19 @@ def json_object(payload: str, default: dict[str, Any]) -> dict[str, Any]:
 
 def parse_privacy(payload: str) -> dict[str, Any]:
     """Privacy state from the API body; unreadable answers as not enabled."""
-    fallback = {"free_models_enabled": False}
-    state = json_object(payload, fallback)
-    if state is fallback:
-        return {**fallback, "raw": payload[:RAW_CHARS], "readable": False}
+    state = json_object(payload)
+    if state is None:
+        return {
+            "free_models_enabled": False,
+            "raw": payload[: app_config.RAW_CHARS],
+            "readable": False,
+        }
     return {**state, "readable": True}
 
 
 def parse_key_result(result: dict[str, Any]) -> dict[str, Any]:
     """Mint response mapped onto the fields the farm stores."""
-    data = json_object(result.get("body") or "", {})
+    data = json_object(result.get("body") or "") or {}
     plain = data.get("plaintext")
     key = data.get("key")
     if not isinstance(key, dict):
@@ -179,7 +188,9 @@ def parse_key_result(result: dict[str, Any]) -> dict[str, Any]:
         "key": plain,
         "key_id": key.get("id"),
         "last4": key.get("last4"),
-        "raw": None if plain else (result.get("body") or "")[:BODY_CHARS],
+        "raw": None
+        if plain
+        else (result.get("body") or "")[: app_config.BODY_CHARS],
     }
 
 
@@ -208,7 +219,7 @@ class TokenHarbor:
             viewport=self.cfg["viewport"],
             proxy={"server": proxy_url} if proxy_url else None,
         )
-        await ctx.add_init_script(STEALTH)
+        await ctx.add_init_script(stealth_script(self.cfg["locale"]))
         return ctx
 
     def _ms(self, key: str) -> float:
@@ -291,9 +302,14 @@ class TokenHarbor:
             await page.wait_for_timeout(self._ms("verify_round"))
             text = await self._body_text(page)
         except PlaywrightError as exc:
-            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            said = f"{type(exc).__name__}: {exc}"[: app_config.REASON_CHARS]
+            return {"ok": False, "reason": said}
         if confirm_failed(text):
-            return {"ok": False, "url": page.url, "reason": text[:REASON_CHARS]}
+            return {
+                "ok": False,
+                "url": page.url,
+                "reason": text[: app_config.REASON_CHARS],
+            }
         if self.dashboard_path not in page.url:
             return {"ok": False, "url": page.url, "reason": "not-confirmed"}
         return {"ok": True, "url": page.url, "reason": None}
@@ -345,7 +361,9 @@ class TokenHarbor:
         if not notice:
             return {"ok": False, "state": {}, "how": "no-button"}
         try:
-            await page.evaluate(FREE_POST_JS, [self.privacy_path, notice])
+            await page.evaluate(
+                FREE_POST_JS, [self.privacy_path, notice, self.dashboard_path]
+            )
         except PlaywrightError:
             return {"ok": False, "state": {}, "how": "post-failed"}
         await page.wait_for_timeout(self._ms("click_wait"))

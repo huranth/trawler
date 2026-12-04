@@ -40,7 +40,7 @@ import warp
 
 LOG = logging.getLogger("farm")
 
-ERROR_CHARS = 160
+# Files holding account passwords, epins and live keys stay owner-only.
 PRIVATE_MODE = 0o600
 
 
@@ -189,7 +189,9 @@ class Farm:
             page = await ctx.new_page()
             await self._activate(page, rec, box)
         except (PlaywrightError, OSError) as exc:
-            rec["reason"] = f"{type(exc).__name__}: {str(exc)[:ERROR_CHARS]}"
+            rec["reason"] = (
+                f"{type(exc).__name__}: {str(exc)[: app_config.ERROR_CHARS]}"
+            )
         finally:
             if ctx is not None:
                 await self._save_state(ctx, rec, box)
@@ -354,7 +356,7 @@ class Farm:
 def build_parser() -> argparse.ArgumentParser:
     """CLI flags; count also accepts the ``--100`` shorthand upstream."""
     parser = argparse.ArgumentParser(description="Token Harbor key farmer")
-    parser.add_argument("--config", default="config.json")
+    parser.add_argument("--config", default=app_config.CONFIG_FILE)
     parser.add_argument("--count", type=int)
     screen = parser.add_mutually_exclusive_group()
     screen.add_argument("--headed", dest="headless", action="store_false")

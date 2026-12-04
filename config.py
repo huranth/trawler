@@ -91,6 +91,17 @@ class ConfigError(RuntimeError):
     """Raised when the config file exists but cannot be used."""
 
 
+# Quoting widths for text that reaches a log or the ledger: enough to identify
+# the page or body, short enough that a whole dump never lands in a record.
+ERROR_CHARS = 160
+RAW_CHARS = 200
+BODY_CHARS = 400
+REASON_CHARS = 120
+
+# Name of the override file an operator edits; the only path the tool assumes.
+CONFIG_FILE = "config.json"
+
+
 def merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Recursive dict merge; ``override`` wins, unknown keys are kept.
 
@@ -106,7 +117,7 @@ def merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def load(path: str | Path = "config.json") -> dict[str, Any]:
+def load(path: str | Path = CONFIG_FILE) -> dict[str, Any]:
     """Read ``path`` over the defaults. Missing file means defaults only."""
     file = Path(path)
     if not file.exists():
