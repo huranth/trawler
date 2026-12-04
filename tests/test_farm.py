@@ -222,3 +222,79 @@ def test_validate_counts_free_tiers(
     result = asyncio.run(runner.validate("thk_live_x"))
     assert result["models"] == 3
     assert result["free_models"] == 2
+
+
+class StubBox:
+    """Inbox that hands back a fixed link, or nothing."""
+
+    address = "lab@mail.test"
+
+    def __init__(self, link: str | None) -> None:
+        self.link = link
+
+    async def wait_for_link(self, *_args: object) -> str | None:
+        return self.link
+
+
+class StubFlow:
+    """Site client that stops at whichever step the test picks."""
+
+    def __init__(self, signup: dict, confirm: dict | None = None) -> None:
+        self.signup_result = signup
+        self.confirm_result = confirm
+        self.confirmed_with = ""
+
+    async def signup(self, _page: object, _email: str, _secret: str) -> dict:
+        return self.signup_result
+
+    async def request_verification_mail(self, _page: object) -> list[str]:
+        return ["r1:True"]
+
+    async def confirm_email(self, _page: object, link: str) -> dict:
+        self.confirmed_with = link
+        assert self.confirm_result is not None
+        return self.confirm_result
+
+
+def test_activate_records_a_blocked_signup(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+    runner.client = StubFlow({"ok": False, "reason": "throwaway"})
+    rec: dict = {"email": "lab@mail.test", "password": "x"}
+    asyncio.run(runner._activate(None, rec, StubBox(None)))
+    assert rec["reason"] == "throwaway"
+    assert "verify_presses" not in rec
+
+
+def test_activate_records_a_missing_confirmation_mail(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+    runner.client = StubFlow({"ok": True})
+    rec: dict = {"email": "lab@mail.test", "password": "x"}
+    asyncio.run(runner._activate(None, rec, StubBox(None)))
+    assert rec["reason"] == "no-confirmation-mail"
+
+
+def test_activate_records_a_refused_confirmation(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+    runner.client = StubFlow(
+        {"ok": True}, {"ok": False, "reason": "not-confirmed"}
+    )
+    rec: dict = {"email": "lab@mail.test", "password": "x"}
+    asyncio.run(runner._activate(None, rec, StubBox("https://lab.test/v?t=1")))
+    assert rec["confirmed"] is False
+    assert rec["reason"] == "confirm:not-confirmed"
+
+
+def test_save_state_keeps_the_run_alive_when_disk_refuses(
+    tmp_path: Path,
+) -> None:
+    runner = _farm(tmp_path)
+
+    class Full:
+        async def storage_state(
+            self, *_args: object, **_kwargs: object
+        ) -> None:
+            raise OSError("disk full")
+
+    rec: dict = {"key": "thk_live_x"}
+    asyncio.run(runner._save_state(Full(), rec, StubBox(None)))
+    assert "state_file" not in rec

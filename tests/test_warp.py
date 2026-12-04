@@ -140,3 +140,31 @@ def test_exit_ip_refuses_a_body_without_an_address(
     _stub_client(monkeypatch, body)
     with pytest.raises(warp.WarpError, match="no address"):
         _warp().exit_ip()
+
+
+def test_ensure_gives_up_when_the_proxy_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit = _warp()
+    unit.warp.update(boot_attempts=1, boot_poll=0.0)
+    monkeypatch.setattr(warp.Warp, "cli", lambda self, *a, **k: "connected")
+
+    def down(self: warp.Warp, timeout: float | None = None) -> str:
+        raise warp.WarpError("proxy unreachable")
+
+    monkeypatch.setattr(warp.Warp, "exit_ip", down)
+    with pytest.raises(warp.WarpError, match="did not come up"):
+        unit.ensure()
+
+
+def test_rotate_gives_up_when_the_address_never_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit = _warp()
+    unit.warp.update(rotate_settle=0.0, rotate_poll=0.0, timeout_rotate=0.01)
+    monkeypatch.setattr(warp.Warp, "cli", lambda self, *a, **k: "")
+    monkeypatch.setattr(
+        warp.Warp, "exit_ip", lambda self, timeout=None: "203.0.113.7"
+    )
+    with pytest.raises(warp.WarpError, match="no new exit"):
+        unit.rotate()
