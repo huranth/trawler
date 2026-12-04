@@ -147,7 +147,7 @@ def test_ensure_gives_up_when_the_proxy_never_answers(
 ) -> None:
     unit = _warp()
     unit.warp.update(boot_attempts=1, boot_poll=0.0)
-    monkeypatch.setattr(warp.Warp, "cli", lambda self, *a, **k: "connected")
+    monkeypatch.setattr(warp.Warp, "cli", lambda self, *_, **__: "connected")
 
     def down(self: warp.Warp, timeout: float | None = None) -> str:
         raise warp.WarpError("proxy unreachable")
