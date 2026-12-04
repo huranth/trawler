@@ -1,0 +1,108 @@
+"""Configuration for the farmer.
+
+Defaults live here in one place; ``config.json`` overrides what an operator
+actually tunes (site, counts, proxy, mail provider). Nothing else in the tree
+carries a literal path, URL, timeout or selector.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+DEFAULTS: dict[str, Any] = {
+    "site": "https://tokenharbor.ai",
+    "signup_path": "/login?mode=signup",
+    "dashboard_path": "/dashboard",
+    "keys_path": "/dashboard/api-keys",
+    "precheck_path": "/api/auth/signup-precheck?fp=",
+    "count": 5,
+    "headless": True,
+    "retries": 3,
+    "out_dir": "accounts",
+    "label_prefix": "lab",
+    "email_domain": "mailto.plus",
+    "user_agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "password": {"length": 16, "suffix": "!7a"},
+    "selectors": {
+        "email": "input[name=email]",
+        "password": "input[name=password]",
+        "age_checkbox": "input[type=checkbox]",
+        "submit": "button[type=submit]",
+    },
+    "timeouts": {
+        "page": 60.0,
+        "element": 45.0,
+        "settle": 3.5,
+        "verify_round": 4.0,
+        "mail_wait": 180.0,
+        "mail_poll": 6.0,
+        "click_wait": 5.0,
+        "warp_ip": 25.0,
+        "warp_rotate": 45.0,
+        "precheck": 20.0,
+    },
+    "warp": {
+        "cli": r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
+        "proxy": "socks5://127.0.0.1:40000",
+        "ip_service": "https://api64.ipify.org?format=json",
+        "rotate_each": True,
+        "attempts": 6,
+        "boot_attempts": 20,
+        "boot_poll": 2.0,
+        "rotate_poll": 2.0,
+        "rotate_settle": 5.0,
+    },
+    "mail": {
+        "api": "https://tempmail.plus/api",
+        "list_limit": 20,
+        "epin_low": 1000,
+        "epin_high": 9999,
+    },
+    "api": {"models_path": "/v1/models"},
+}
+
+
+class ConfigError(RuntimeError):
+    """Raised when the config file exists but cannot be used."""
+
+
+def merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursive dict merge; ``override`` wins, unknown keys are kept."""
+    out = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def load(path: str | Path = "config.json") -> dict[str, Any]:
+    """Read ``path`` over the defaults. Missing file means defaults only."""
+    file = Path(path)
+    if not file.exists():
+        return merge(DEFAULTS, {})
+    try:
+        raw = json.loads(file.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{file}: invalid JSON at line {exc.lineno}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{file}: top level must be an object")
+    return merge(DEFAULTS, raw)
+
+
+def positive(value: Any, name: str) -> int:
+    """Validate a count that has to be a whole number of one or more."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ConfigError(f"{name} must be a positive integer, got {value!r}")
+    return value
+
+
+def url(cfg: dict[str, Any], path_key: str) -> str:
+    """Join the site with a configured path."""
+    return f"{cfg['site'].rstrip('/')}{cfg[path_key]}"

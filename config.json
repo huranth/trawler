@@ -1,0 +1,13 @@
+{
+  "site": "https://tokenharbor.ai",
+  "count": 5,
+  "headless": true,
+  "retries": 3,
+  "out_dir": "accounts",
+  "label_prefix": "lab",
+  "warp": {
+    "cli": "C:\\Program Files\\Cloudflare\\Cloudflare WARP\\warp-cli.exe",
+    "proxy": "socks5://127.0.0.1:40000",
+    "rotate_each": true
+  }
+}
