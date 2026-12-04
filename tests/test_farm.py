@@ -437,7 +437,7 @@ def test_drop_held_closes_without_saving(tmp_path: Path) -> None:
 
 
 def test_run_records_the_row_before_it_saves_the_session(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _farm(tmp_path)
     runner.cfg["count"] = 1
@@ -446,7 +446,7 @@ def test_run_records_the_row_before_it_saves_the_session(
     async def attempt(_browser: object, _idx: int) -> dict:
         return {"email": "lab@mail.test", "key": "thk_live_x", "live": True}
 
-    def record(rec: dict) -> None:
+    def record(_rec: dict) -> None:
         order.append("record")
 
     async def flush() -> None:
@@ -456,27 +456,7 @@ def test_run_records_the_row_before_it_saves_the_session(
     runner.record = record
     runner._flush_state = flush
     browser = FakeBrowser()
-
-    class FakeChromium:
-        async def launch(self, **_kwargs: object) -> FakeBrowser:
-            return browser
-
-    class FakePlaywright:
-        chromium = FakeChromium()
-
-        async def __aenter__(self) -> FakePlaywright:
-            return self
-
-        async def __aexit__(self, *_args: object) -> bool:
-            return False
-
-    runner_module = farm
-    original = runner_module.async_playwright
-    runner_module.async_playwright = lambda: FakePlaywright()
-    try:
-        asyncio.run(runner.run())
-    finally:
-        runner_module.async_playwright = original
+    _run_batch(runner, monkeypatch, browser)
     assert order == ["record", "flush"]
     assert browser.closed is True
 
@@ -489,6 +469,63 @@ class FakeBrowser:
 
     async def close(self) -> None:
         self.closed = True
+
+
+class FakeChromium:
+    """Chromium stand-in: launch hands back the browser it was given."""
+
+    def __init__(self, browser: FakeBrowser) -> None:
+        self.browser = browser
+
+    async def launch(self, **_kwargs: object) -> FakeBrowser:
+        return self.browser
+
+
+class FakePlaywright:
+    """Playwright stand-in; the farm only reaches for ``chromium.launch``."""
+
+    def __init__(self, browser: FakeBrowser) -> None:
+        self.chromium = FakeChromium(browser)
+
+    async def __aenter__(self) -> FakePlaywright:
+        return self
+
+    async def __aexit__(self, *_args: object) -> bool:
+        return False
+
+
+def _run_batch(
+    runner: farm.Farm, monkeypatch: pytest.MonkeyPatch, browser: FakeBrowser
+) -> None:
+    """Drive ``run`` with a fake browser instead of a real one."""
+    monkeypatch.setattr(
+        farm, "async_playwright", lambda: FakePlaywright(browser)
+    )
+    asyncio.run(runner.run())
+
+
+def test_a_new_batch_starts_the_key_file_fresh(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+    runner.keys_file.write_text("thk_live_from_yesterday\n")
+    runner._open_batch()
+    assert runner.keys_file.read_text() == ""
+
+
+def test_a_second_batch_keeps_only_its_own_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _farm(tmp_path)
+    runner.cfg["count"] = 1
+    keys = ["thk_live_first", "thk_live_second"]
+
+    async def attempt(_browser: object, _idx: int) -> dict:
+        return {"email": "lab@mail.test", "key": keys.pop(0), "live": True}
+
+    runner.attempt = attempt
+    _run_batch(runner, monkeypatch, FakeBrowser())
+    _run_batch(runner, monkeypatch, FakeBrowser())
+    assert runner.keys_file.read_text().splitlines() == ["thk_live_second"]
+    assert len(runner.ledger.read_text().splitlines()) == 2
 
 
 def test_activate_records_a_broken_inbox_as_a_reason(tmp_path: Path) -> None:

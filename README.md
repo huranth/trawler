@@ -42,7 +42,8 @@ not, 2 means the config was refused before anything ran.
 
 ## output
 
-- `accounts/keys.txt` - validated `thk_live_` keys, one per line
+- `accounts/keys.txt` - live keys from this run only, one per line; each run
+  starts the file empty, the ledger keeps what earlier runs minted
 - `accounts/ledger.jsonl` - full record per account: address, password, epin,
   exit address, confirm and free-model state, key, model counts, failure reason
 - `accounts/<mailbox>.state.json` - browser session for that account

@@ -310,6 +310,17 @@ class Farm:
             "key-dead-on-arrival" if "status" in rec else "key-unverified"
         )
 
+    def _open_batch(self) -> None:
+        """Start a fresh keys file; the ledger keeps every run's history.
+
+        One file per run, or it fills with tokens nobody reads. Anything an
+        operator wants to keep from an earlier run is in the ledger.
+        """
+        self.keys_file.write_text("", encoding="utf-8")
+        owner_only(self.keys_file)
+        self.keys = 0
+        self.misses = 0
+
     def record(self, rec: dict[str, Any]) -> None:
         """Append to the ledger, then to the keys file when it earned it."""
         good = bool(rec.get("key")) and rec.get("live") is True
@@ -345,6 +356,7 @@ class Farm:
                 headless=bool(self.cfg["headless"]),
                 args=list(self.cfg["browser_args"]),
             )
+            self._open_batch()
             try:
                 for idx in range(count):
                     rec = await self._with_retries(browser, idx, retries)
