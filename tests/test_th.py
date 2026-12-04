@@ -146,21 +146,112 @@ class FakeNavPage:
         return self.text
 
 
-def test_confirm_email_accepts_a_dashboard_landing() -> None:
-    page = FakeNavPage("https://lab.test/dashboard", "Email verified")
-    result = asyncio.run(
-        _client().confirm_email(page, "https://lab.test/v?t=1")
-    )
+class SignupPage(FakeNavPage):
+    """Signup form that lands on the dashboard once it is submitted."""
+
+    def __init__(self) -> None:
+        super().__init__("https://lab.test/dashboard", "Welcome")
+        self.filled: list[tuple[str, str]] = []
+        self.clicked: list[str] = []
+        self.touched: list[str] = []
+
+    async def wait_for_selector(self, selector: str, timeout: float) -> None:
+        self.touched.append(selector)
+
+    async def fill(self, selector: str, value: str, timeout: float) -> None:
+        self.filled.append((selector, value))
+
+    async def check(self, selector: str, timeout: float) -> None:
+        self.touched.append(selector)
+
+    async def click(self, selector: str, timeout: float) -> None:
+        self.clicked.append(selector)
+
+
+def test_signup_fills_the_form_then_submits_it() -> None:
+    page = SignupPage()
+    client = _client()
+    result = asyncio.run(client.signup(page, "lab@mail.test", "pw-1"))
     assert result["ok"] is True
+    assert page.filled == [
+        (client.selectors["email"], "lab@mail.test"),
+        (client.selectors["password"], "pw-1"),
+    ]
+    assert page.touched == [
+        client.selectors["email"],
+        client.selectors["age_checkbox"],
+    ]
+    assert page.clicked == [client.selectors["submit"]]
 
 
-def test_confirm_email_rejects_a_login_landing() -> None:
-    page = FakeNavPage("https://lab.test/login", "Please sign in")
+class VerifyPage(FakeNavPage):
+    """Dashboard whose Verify button answers from a scripted list."""
+
+    def __init__(self, presses: list[bool]) -> None:
+        super().__init__("https://lab.test/dashboard", "")
+        self.presses = presses
+        self.events: list[str] = []
+
+    async def evaluate(self, _script: str, *_args: object) -> object:
+        self.events.append("press")
+        return self.presses.pop(0)
+
+    async def reload(self, **_: object) -> None:
+        self.events.append("reload")
+
+
+def test_verify_presses_then_reloads_between_rounds() -> None:
+    page = VerifyPage([True, True, False])
+    presses = asyncio.run(_client().request_verification_mail(page))
+    assert presses == [True, True, False]
+    assert page.events == ["press", "reload", "press", "reload", "press"]
+
+
+class KeyPage(FakeNavPage):
+    """Keys page that answers the mint POST with a canned reply."""
+
+    def __init__(self, status: int, body: str) -> None:
+        super().__init__("https://lab.test/dashboard/api-keys", "")
+        self.reply = {"status": status, "body": body}
+
+    async def evaluate(self, _script: str, _args: object) -> object:
+        return self.reply
+
+
+def test_create_key_sends_the_label_and_reads_the_plaintext() -> None:
+    body = json.dumps(
+        {"plaintext": "thk_live_x", "key": {"id": "k1", "last4": "wxyz"}}
+    )
+    result = asyncio.run(_client().create_key(KeyPage(201, body), "lab-1"))
+    assert result["ok"] is True
+    assert result["key"] == "thk_live_x"
+    assert result["last4"] == "wxyz"
+
+
+def test_create_key_reports_a_refused_mint() -> None:
     result = asyncio.run(
-        _client().confirm_email(page, "https://lab.test/v?t=1")
+        _client().create_key(KeyPage(429, '{"error":"slow down"}'), "lab-1")
     )
     assert result["ok"] is False
-    assert result["reason"] == "not-confirmed"
+    assert result["raw"] == '{"error":"slow down"}'
+
+
+@pytest.mark.parametrize(
+    ("landing", "text", "ok", "reason"),
+    [
+        ("https://lab.test/dashboard", "Email verified", True, None),
+        ("https://lab.test/login", "Please sign in", False, "not-confirmed"),
+    ],
+)
+def test_confirm_email_needs_a_dashboard_landing(
+    landing: str, text: str, ok: bool, reason: str | None
+) -> None:
+    page = FakeNavPage(landing, text)
+    result = asyncio.run(
+        _client().confirm_email(page, "https://lab.test/v?t=1")
+    )
+    assert result["ok"] is ok
+    assert result["reason"] == reason
 
 
 def test_confirm_email_rejects_an_expired_token() -> None:

@@ -118,3 +118,84 @@ def test_temp_mail_reads_only_the_newest_few(monkeypatch) -> None:
     fetched = box._fetch()
     assert len(fetched) == cfg["mail"]["read_limit"]
     assert reads == ["0", "1", "2"]
+
+
+def test_temp_mail_does_not_cache_a_body_that_was_not_there_yet(
+    monkeypatch,
+) -> None:
+    cfg = config.load("missing.json")
+    box = TempMail(cfg)
+    answers = [{"body": "", "html": ""}, {"body": "link https://lab.test/v"}]
+    calls: list[str] = []
+
+    def reply(url: str, params: dict) -> dict:
+        calls.append(url)
+        return answers[len(calls) - 1]
+
+    monkeypatch.setattr(box, "_json", reply)
+    assert box._read("7") == " "
+    assert "lab.test" in box._read("7")
+    assert len(calls) == 2
+
+
+def test_temp_mail_keeps_a_body_once_it_has_one(monkeypatch) -> None:
+    cfg = config.load("missing.json")
+    box = TempMail(cfg)
+    calls: list[str] = []
+
+    def reply(url: str, params: dict) -> dict:
+        calls.append(url)
+        return {"body": "hello"}
+
+    monkeypatch.setattr(box, "_json", reply)
+    assert box._read("7") == "hello "
+    assert box._read("7") == "hello "
+    assert len(calls) == 1
+
+
+def _status_error(code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://tempmail.plus/api/mails")
+    reply = httpx.Response(code, request=request)
+    return httpx.HTTPStatusError(str(code), request=request, response=reply)
+
+
+@pytest.mark.parametrize(
+    ("code", "hopeless"),
+    [(403, True), (404, True), (429, False), (500, False), (503, False)],
+)
+def test_hopeless_only_covers_the_answers_that_cannot_change(
+    code: int, hopeless: bool
+) -> None:
+    assert mailboxes.hopeless(_status_error(code)) is hopeless
+
+
+def test_hopeless_ignores_a_dropped_connection() -> None:
+    assert mailboxes.hopeless(httpx.ConnectError("down")) is False
+
+
+def test_poll_raises_a_refusal_instead_of_burning_the_window() -> None:
+    class Refused(FakeInbox):
+        async def messages(self) -> list[dict[str, str]]:
+            raise _status_error(403)
+
+    box = Refused([])
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(box.wait_for_link("lab.test", timeout=0.5, poll=0.01))
+
+
+def test_poll_keeps_trying_a_server_error() -> None:
+    class Flaky(FakeInbox):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.calls = 0
+
+        async def messages(self) -> list[dict[str, str]]:
+            self.calls += 1
+            if self.calls < 3:
+                raise _status_error(503)
+            return [{"id": "1", "subject": "s", "body": "https://lab.test/v"}]
+
+    box = Flaky()
+    got = asyncio.run(box.wait_for_link("lab.test", timeout=2, poll=0.01))
+    assert got == "https://lab.test/v"
+    assert box.calls == 3

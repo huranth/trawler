@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from support import StubAsyncClient
 
@@ -391,3 +392,115 @@ def test_browse_turns_a_dead_browser_into_a_reason(tmp_path: Path) -> None:
     rec: dict = {}
     asyncio.run(runner._browse(None, rec, StubBox(None)))
     assert rec["reason"].startswith("Error: browser has been closed")
+
+
+class FakeCtx:
+    """Context that records what the farmer did to it, in order."""
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    async def storage_state(self, path: str) -> None:
+        self.events.append("state")
+        Path(path).write_text("{}")
+
+    async def close(self) -> None:
+        self.events.append("close")
+
+
+def test_park_closes_a_context_that_earned_no_key(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+    ctx = FakeCtx()
+    asyncio.run(runner._park(ctx, {"reason": "no-progress"}, StubBox(None)))
+    assert ctx.events == ["close"]
+    assert runner._held is None
+
+
+def test_flush_saves_the_session_then_closes_it(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+    ctx = FakeCtx()
+    rec: dict = {"key": "thk_live_x"}
+    runner._held = (ctx, StubBox(None), rec)
+    asyncio.run(runner._flush_state())
+    assert ctx.events == ["state", "close"]
+    assert rec["state_file"].endswith(".state.json")
+    assert runner._held is None
+
+
+def test_drop_held_closes_without_saving(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+    ctx = FakeCtx()
+    runner._held = (ctx, StubBox(None), {"key": "thk_live_x"})
+    asyncio.run(runner._drop_held())
+    assert ctx.events == ["close"]
+    assert runner._held is None
+
+
+def test_run_records_the_row_before_it_saves_the_session(
+    tmp_path: Path,
+) -> None:
+    runner = _farm(tmp_path)
+    runner.cfg["count"] = 1
+    order: list[str] = []
+
+    async def attempt(_browser: object, _idx: int) -> dict:
+        return {"email": "lab@mail.test", "key": "thk_live_x", "live": True}
+
+    def record(rec: dict) -> None:
+        order.append("record")
+
+    async def flush() -> None:
+        order.append("flush")
+
+    runner.attempt = attempt
+    runner.record = record
+    runner._flush_state = flush
+    browser = FakeBrowser()
+
+    class FakeChromium:
+        async def launch(self, **_kwargs: object) -> FakeBrowser:
+            return browser
+
+    class FakePlaywright:
+        chromium = FakeChromium()
+
+        async def __aenter__(self) -> FakePlaywright:
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    runner_module = farm
+    original = runner_module.async_playwright
+    runner_module.async_playwright = lambda: FakePlaywright()
+    try:
+        asyncio.run(runner.run())
+    finally:
+        runner_module.async_playwright = original
+    assert order == ["record", "flush"]
+    assert browser.closed is True
+
+
+class FakeBrowser:
+    """Browser that only has to remember being closed."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def test_activate_records_a_broken_inbox_as_a_reason(tmp_path: Path) -> None:
+    runner = _farm(tmp_path)
+    runner.client = StubFlow({"ok": True}, None, presses=[True])
+
+    class Down:
+        address = "lab@mail.test"
+
+        async def wait_for_link(self, *_args: object) -> str | None:
+            raise httpx.ConnectError("down")
+
+    rec: dict = {"email": "lab@mail.test", "password": "pw-1", "label": "lab-1"}
+    asyncio.run(runner._activate(None, rec, Down()))
+    assert rec["reason"] == "mail:ConnectError"

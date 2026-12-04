@@ -75,22 +75,40 @@ def test_an_unreadable_config_is_a_config_error(tmp_path: Path) -> None:
         config.load(tmp_path)
 
 
-def test_validate_refuses_a_timeout_that_is_not_a_number(
+@pytest.mark.parametrize(
+    ("override", "field"),
+    [
+        ({"timeouts": {"page": "soon"}}, "timeouts.page"),
+        ({"rounds": {"verify": 0}}, "rounds.verify"),
+        ({"headless": "false"}, "headless"),
+        ({"site": "  "}, "site"),
+    ],
+)
+def test_a_value_that_cannot_drive_a_run_is_refused(
+    override: dict, field: str, tmp_path: Path
+) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(override))
+    with pytest.raises(config.ConfigError, match=field):
+        config.load(path)
+
+
+def test_the_walk_finds_every_leaf_under_its_dotted_name() -> None:
+    found = dict(config.leaves({"a": 1, "b": {"c": 2.5, "d": "x", "e": True}}))
+    assert found == {"a": 1, "b.c": 2.5, "b.d": "x", "b.e": True}
+
+
+def test_a_relative_output_folder_resolves_against_the_tool(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"timeouts": {"page": "soon"}}))
-    with pytest.raises(config.ConfigError, match="timeouts.page"):
-        config.load(path)
+    path.write_text(json.dumps({"out_dir": "somewhere"}))
+    out = config.load(path)["out_dir"]
+    assert Path(out).is_absolute()
+    assert Path(out) == config.BASE / "somewhere"
 
 
-def test_validate_refuses_a_zero_round_count(tmp_path: Path) -> None:
+def test_an_absolute_output_folder_is_left_alone(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"rounds": {"verify": 0}}))
-    with pytest.raises(config.ConfigError, match="rounds.verify"):
-        config.load(path)
-
-
-def test_numbers_walk_finds_the_nested_leaves() -> None:
-    found = dict(config.numbers({"a": 1, "b": {"c": 2.5, "d": "x", "e": True}}))
-    assert found == {"a": 1, "b.c": 2.5}
+    path.write_text(json.dumps({"out_dir": str(tmp_path / "out")}))
+    assert config.load(path)["out_dir"] == str(tmp_path / "out")
